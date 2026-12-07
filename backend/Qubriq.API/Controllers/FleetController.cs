@@ -1,5 +1,4 @@
 using System.Data;
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -9,8 +8,8 @@ using Qubriq.API.Models;
 namespace Qubriq.API.Controllers;
 
 [ApiController]
-[Route("api/fleet")]
 [Authorize(Roles = "Admin,OperationsDispatcher")]
+[Route("api/fleet")]
 public class FleetController : ControllerBase
 {
     private readonly QubriqDbContext _db;
@@ -20,101 +19,50 @@ public class FleetController : ControllerBase
         _db = db;
     }
 
-    private long? UserId()
-    {
-        var value = User.FindFirst("sub")?.Value
-            ?? User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        return long.TryParse(value, out var id) ? id : null;
-    }
-
-    private async Task<bool> Allowed(string permission)
-    {
-        var id = UserId();
-        if (!id.HasValue) return false;
-
-        if (!await _db.Users.AnyAsync(x => x.Id == id.Value && x.IsActive))
-            return false;
-
-        return await _db.UserRoles
-            .Where(x => x.UserId == id.Value)
-            .Join(_db.RolePermissions,
-                ur => ur.RoleId,
-                rp => rp.RoleId,
-                (_, rp) => rp)
-            .AnyAsync(x => x.IsAllowed && x.Permission.Code == permission);
-    }
-
-    // PLANNING COMPATIBILITY
-
-    private static bool FitsInsideVehicle(
-        decimal length,
-        decimal width,
-        decimal height,
-        decimal vehicleLength,
-        decimal vehicleWidth,
-        decimal vehicleHeight)
-    {
-        // A package may be rotated into any of its six axis-aligned orientations.
-        return
-            (length <= vehicleLength && width <= vehicleWidth && height <= vehicleHeight) ||
-            (length <= vehicleLength && height <= vehicleWidth && width <= vehicleHeight) ||
-            (width <= vehicleLength && length <= vehicleWidth && height <= vehicleHeight) ||
-            (width <= vehicleLength && height <= vehicleWidth && length <= vehicleHeight) ||
-            (height <= vehicleLength && length <= vehicleWidth && width <= vehicleHeight) ||
-            (height <= vehicleLength && width <= vehicleWidth && length <= vehicleHeight);
-    }
-
     // VEHICLES
-
     [HttpGet("vehicles")]
     public async Task<IActionResult> GetVehicles()
     {
-        if (!await Allowed("fleet.vehicles.manage")) return Forbid();
+        var activeVehicleIds = await _db.ShipmentAssignments
+            .AsNoTracking()
+            .Where(a => a.Status == "Active")
+            .Select(a => a.VehicleId)
+            .ToListAsync();
+        var activeSet = activeVehicleIds.ToHashSet();
 
-        var items = await _db.Vehicles
+        var vehicles = await _db.Vehicles
             .AsNoTracking()
             .OrderBy(x => x.RegistrationNumber)
-            .Select(x => new
-            {
-                x.Id,
-                x.RegistrationNumber,
-                x.VehicleType,
-                x.CapacityKg,
-                x.CargoLengthCm,
-                x.CargoWidthCm,
-                x.CargoHeightCm,
-                Status = _db.ShipmentAssignments.Any(a =>a.VehicleId == x.Id && a.Status == "Active")? "Assigned": x.Status
-            }).ToListAsync();
+            .ToListAsync();
 
-        return Ok(items);
+        foreach (var v in vehicles)
+        {
+            if (v.Status == "Available" && activeSet.Contains(v.Id))
+            {
+                v.Status = "Assigned";
+            }
+        }
+
+        return Ok(vehicles);
     }
 
     [HttpPost("vehicles")]
-    public async Task<IActionResult> CreateVehicle(VehicleRequest request)
+    public async Task<IActionResult> CreateVehicle(
+        [FromBody] CreateVehicleRequest request)
     {
-        if (!await Allowed("fleet.vehicles.manage")) return Forbid();
+        var reg = request.RegistrationNumber.Trim().ToUpperInvariant();
 
-        if (string.IsNullOrWhiteSpace(request.RegistrationNumber) ||
-            string.IsNullOrWhiteSpace(request.VehicleType) ||
-            request.RegistrationNumber.Trim().Length > 30 ||
-            request.VehicleType.Trim().Length > 80 ||
-            request.CapacityKg <= 0 ||
-            !request.CargoLengthCm.HasValue ||
-            !request.CargoWidthCm.HasValue ||
-            !request.CargoHeightCm.HasValue ||
-            request.CargoLengthCm.Value <= 0 ||
-            request.CargoWidthCm.Value <= 0 ||
-            request.CargoHeightCm.Value <= 0)
-            return BadRequest(new { message = "Enter valid vehicle details, positive payload capacity and positive cargo dimensions in centimetres." });
-
-        var registration = request.RegistrationNumber.Trim().ToUpperInvariant();
-
-        if (await _db.Vehicles.AnyAsync(x => x.RegistrationNumber == registration))
-            return Conflict(new { message = "Registration number already exists." });
+        if (await _db.Vehicles.AnyAsync(x => x.RegistrationNumber == reg))
+        {
+            return Conflict(new
+            {
+                message = "A vehicle with this registration number already exists."
+            });
+        }
 
         var vehicle = new Vehicle
         {
-            RegistrationNumber = registration,
+            RegistrationNumber = reg,
             VehicleType = request.VehicleType.Trim(),
             CapacityKg = request.CapacityKg,
             CargoLengthCm = request.CargoLengthCm,
@@ -126,124 +74,115 @@ public class FleetController : ControllerBase
         _db.Vehicles.Add(vehicle);
         await _db.SaveChangesAsync();
 
-        return CreatedAtAction(nameof(GetVehicles), new { },
-            new { vehicle.Id, vehicle.RegistrationNumber, vehicle.Status });
+        return Ok(vehicle);
     }
 
     [HttpPut("vehicles/{id:long}")]
-    public async Task<IActionResult> UpdateVehicle(long id, VehicleRequest request)
+    public async Task<IActionResult> UpdateVehicle(
+        long id,
+        [FromBody] UpdateVehicleRequest request)
     {
-        if (!await Allowed("fleet.vehicles.manage")) return Forbid();
-
-        if (string.IsNullOrWhiteSpace(request.RegistrationNumber) ||
-            string.IsNullOrWhiteSpace(request.VehicleType) ||
-            request.RegistrationNumber.Trim().Length > 30 ||
-            request.VehicleType.Trim().Length > 80 ||
-            request.CapacityKg <= 0 ||
-            !request.CargoLengthCm.HasValue ||
-            !request.CargoWidthCm.HasValue ||
-            !request.CargoHeightCm.HasValue ||
-            request.CargoLengthCm.Value <= 0 ||
-            request.CargoWidthCm.Value <= 0 ||
-            request.CargoHeightCm.Value <= 0)
+        var vehicle = await _db.Vehicles.FindAsync(id);
+        if (vehicle == null)
         {
-            return BadRequest(new { message = "Enter valid vehicle details, positive payload capacity and positive cargo dimensions in centimetres." });
+            return NotFound(new { message = "Vehicle not found." });
         }
 
-        var vehicle = await _db.Vehicles.FirstOrDefaultAsync(x => x.Id == id);
-        if (vehicle == null) return NotFound();
-
-        var registration = request.RegistrationNumber.Trim().ToUpperInvariant();
-
+        var reg = request.RegistrationNumber.Trim().ToUpperInvariant();
         if (await _db.Vehicles.AnyAsync(x =>
-            x.Id != id && x.RegistrationNumber == registration))
+            x.Id != id && x.RegistrationNumber == reg))
         {
-            return Conflict(new { message = "Registration number already exists." });
+            return Conflict(new
+            {
+                message = "Another vehicle already uses this registration number."
+            });
         }
 
-        vehicle.RegistrationNumber = registration;
+        vehicle.RegistrationNumber = reg;
         vehicle.VehicleType = request.VehicleType.Trim();
         vehicle.CapacityKg = request.CapacityKg;
-        vehicle.CargoLengthCm = request.CargoLengthCm.Value;
-        vehicle.CargoWidthCm = request.CargoWidthCm.Value;
-        vehicle.CargoHeightCm = request.CargoHeightCm.Value;
+        vehicle.CargoLengthCm = request.CargoLengthCm;
+        vehicle.CargoWidthCm = request.CargoWidthCm;
+        vehicle.CargoHeightCm = request.CargoHeightCm;
 
         await _db.SaveChangesAsync();
-
-        return Ok(new
-        {
-            vehicle.Id,
-            vehicle.RegistrationNumber,
-            vehicle.VehicleType,
-            vehicle.CapacityKg,
-            vehicle.CargoLengthCm,
-            vehicle.CargoWidthCm,
-            vehicle.CargoHeightCm,
-            vehicle.Status
-        });
+        return Ok(vehicle);
     }
 
     [HttpPatch("vehicles/{id:long}/status")]
-    public async Task<IActionResult> UpdateVehicleStatus(long id, StatusRequest request)
+    public async Task<IActionResult> UpdateVehicleStatus(
+        long id,
+        [FromBody] StatusUpdateRequest request)
     {
-        if (!await Allowed("fleet.vehicles.manage")) return Forbid();
+        var allowed = new[] { "Available", "Maintenance", "Inactive" };
+        if (!allowed.Contains(request.Status))
+        {
+            return BadRequest(new
+            {
+                message = "Allowed statuses: Available, Maintenance, Inactive."
+            });
+        }
 
-        if (request.Status is not ("Available" or "Maintenance" or "Inactive"))
-            return BadRequest(new { message = "Status must be Available, Maintenance or Inactive." });
+        var vehicle = await _db.Vehicles.FindAsync(id);
+        if (vehicle == null)
+        {
+            return NotFound(new { message = "Vehicle not found." });
+        }
 
-        var vehicle = await _db.Vehicles.FirstOrDefaultAsync(x => x.Id == id);
-        if (vehicle == null) return NotFound();
-
-        var active = await _db.ShipmentAssignments.AnyAsync(
-            x => x.VehicleId == id && x.Status == "Active");
-
-        if (active && request.Status != "Available")
-            return Conflict(new { message = "Release the active assignment before changing vehicle status." });
+        if (vehicle.Status == "OnTrip")
+        {
+            return Conflict(new
+            {
+                message = "Cannot manually change status while vehicle is OnTrip."
+            });
+        }
 
         vehicle.Status = request.Status;
         await _db.SaveChangesAsync();
-        return Ok(new { vehicle.Id, vehicle.Status });
+
+        return Ok(vehicle);
     }
 
     // DRIVERS
-
     [HttpGet("drivers")]
     public async Task<IActionResult> GetDrivers()
     {
-        if (!await Allowed("fleet.drivers.manage")) return Forbid();
+        var activeDriverIds = await _db.ShipmentAssignments
+            .AsNoTracking()
+            .Where(a => a.Status == "Active")
+            .Select(a => a.DriverId)
+            .ToListAsync();
+        var activeSet = activeDriverIds.ToHashSet();
 
-        var items = await _db.Drivers
+        var drivers = await _db.Drivers
             .AsNoTracking()
             .OrderBy(x => x.FullName)
-            .Select(x => new
-            {
-                x.Id,
-                x.FullName,
-                x.Phone,
-                x.LicenseNumber,
-                Status = _db.ShipmentAssignments.Any(a =>a.DriverId == x.Id && a.Status == "Active") ? "Assigned": x.Status,
-                x.UserId
-            }).ToListAsync();
+            .ToListAsync();
 
-        return Ok(items);
+        foreach (var d in drivers)
+        {
+            if (d.Status == "Available" && activeSet.Contains(d.Id))
+            {
+                d.Status = "Assigned";
+            }
+        }
+
+        return Ok(drivers);
     }
 
     [HttpPost("drivers")]
-    public async Task<IActionResult> CreateDriver(DriverRequest request)
+    public async Task<IActionResult> CreateDriver(
+        [FromBody] CreateDriverRequest request)
     {
-        if (!await Allowed("fleet.drivers.manage")) return Forbid();
-
-        if (string.IsNullOrWhiteSpace(request.FullName) ||
-            string.IsNullOrWhiteSpace(request.LicenseNumber) ||
-            request.FullName.Trim().Length > 150 ||
-            request.LicenseNumber.Trim().Length > 60 ||
-            (request.Phone?.Length ?? 0) > 30)
-            return BadRequest(new { message = "Enter valid driver name, license number and phone." });
-
         var license = request.LicenseNumber.Trim().ToUpperInvariant();
 
         if (await _db.Drivers.AnyAsync(x => x.LicenseNumber == license))
-            return Conflict(new { message = "License number already exists." });
+        {
+            return Conflict(new
+            {
+                message = "A driver with this license number already exists."
+            });
+        }
 
         var driver = new Driver
         {
@@ -256,199 +195,185 @@ public class FleetController : ControllerBase
         _db.Drivers.Add(driver);
         await _db.SaveChangesAsync();
 
-        return CreatedAtAction(nameof(GetDrivers), new { },
-            new { driver.Id, driver.FullName, driver.Status });
+        return Ok(driver);
     }
 
     [HttpPatch("drivers/{id:long}/status")]
-    public async Task<IActionResult> UpdateDriverStatus(long id, StatusRequest request)
+    public async Task<IActionResult> UpdateDriverStatus(
+        long id,
+        [FromBody] StatusUpdateRequest request)
     {
-        if (!await Allowed("fleet.drivers.manage")) return Forbid();
+        var allowed = new[] { "Available", "OnLeave", "Inactive" };
+        if (!allowed.Contains(request.Status))
+        {
+            return BadRequest(new
+            {
+                message = "Allowed statuses: Available, OnLeave, Inactive."
+            });
+        }
 
-        if (request.Status is not ("Available" or "OnLeave" or "Inactive"))
-            return BadRequest(new { message = "Status must be Available, OnLeave or Inactive." });
-
-        var driver = await _db.Drivers.FirstOrDefaultAsync(x => x.Id == id);
-        if (driver == null) return NotFound();
-
-        var active = await _db.ShipmentAssignments.AnyAsync(
-            x => x.DriverId == id && x.Status == "Active");
-
-        if (active && request.Status != "Available")
-            return Conflict(new { message = "Release the active assignment before changing driver status." });
+        var driver = await _db.Drivers.FindAsync(id);
+        if (driver == null)
+        {
+            return NotFound(new { message = "Driver not found." });
+        }
 
         driver.Status = request.Status;
         await _db.SaveChangesAsync();
-        return Ok(new { driver.Id, driver.Status });
+
+        return Ok(driver);
     }
 
     // ASSIGNMENTS
-
     [HttpGet("assignments")]
     public async Task<IActionResult> GetAssignments()
     {
-        if (!await Allowed("fleet.assignments.manage")) return Forbid();
-
-        var items = await _db.ShipmentAssignments
+        var assignments = await _db.ShipmentAssignments
             .AsNoTracking()
             .Include(x => x.Shipment)
             .Include(x => x.Driver)
             .Include(x => x.Vehicle)
             .OrderByDescending(x => x.AssignedAtUtc)
-            .Select(x => new
+            .ToListAsync();
+
+        var assignmentIds = assignments.Select(a => a.Id).ToList();
+
+        var activeRoutes = await _db.RoutePlans
+            .AsNoTracking()
+            .Where(rp => assignmentIds.Contains(rp.ShipmentAssignmentId) && rp.Status != "Completed")
+            .Select(rp => rp.ShipmentAssignmentId)
+            .ToListAsync();
+        var inTransitAssignmentIds = activeRoutes.ToHashSet();
+
+        var consolidations = await _db.ShipmentConsolidations
+            .AsNoTracking()
+            .Include(c => c.ConsolidatedShipment)
+            .Include(c => c.PrimaryShipmentAssignment)
+                .ThenInclude(a => a.Shipment)
+            .Include(c => c.PrimaryShipmentAssignment)
+                .ThenInclude(a => a.Driver)
+            .Include(c => c.PrimaryShipmentAssignment)
+                .ThenInclude(a => a.Vehicle)
+            .Where(c => assignmentIds.Contains(c.PrimaryShipmentAssignmentId))
+            .OrderByDescending(c => c.ConsolidatedAtUtc)
+            .ToListAsync();
+
+        var rows = new List<object>();
+
+        foreach (var x in assignments)
+        {
+            rows.Add(new
             {
-                x.Id,
-                x.ShipmentId,
+                id = $"assign-{x.Id}",
+                assignmentId = x.Id,
+                shipmentId = x.ShipmentId,
+                vehicleId = x.VehicleId,
                 trackingNumber = x.Shipment.TrackingNumber,
                 driver = x.Driver.FullName,
                 vehicle = x.Vehicle.RegistrationNumber,
                 x.AssignedAtUtc,
-                x.ReleasedAtUtc,
-                x.Status
-            }).ToListAsync();
+                x.Status,
+                isConsolidated = false,
+                isInTransit = inTransitAssignmentIds.Contains(x.Id)
+            });
+        }
 
-        return Ok(items);
+        foreach (var c in consolidations)
+        {
+            rows.Add(new
+            {
+                id = $"cons-{c.Id}",
+                assignmentId = c.PrimaryShipmentAssignmentId,
+                shipmentId = c.ConsolidatedShipmentId,
+                vehicleId = c.PrimaryShipmentAssignment.VehicleId,
+                trackingNumber = c.ConsolidatedShipment.TrackingNumber,
+                driver = c.PrimaryShipmentAssignment.Driver.FullName,
+                vehicle = c.PrimaryShipmentAssignment.Vehicle.RegistrationNumber,
+                assignedAtUtc = c.ConsolidatedAtUtc,
+                status = $"Consolidated ({c.PrimaryShipmentAssignment.Shipment.TrackingNumber})",
+                isConsolidated = true,
+                isInTransit = inTransitAssignmentIds.Contains(c.PrimaryShipmentAssignmentId)
+            });
+        }
+
+        return Ok(rows);
     }
 
     [HttpPost("assignments")]
-    public async Task<IActionResult> Assign(AssignmentRequest request)
+    public async Task<IActionResult> CreateAssignment(
+        [FromBody] CreateAssignmentRequest request)
     {
-        if (!await Allowed("fleet.assignments.manage")) return Forbid();
+        await using var transaction =
+            await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 
-        if (request.ShipmentId <= 0 || request.DriverId <= 0 || request.VehicleId <= 0)
-            return BadRequest(new { message = "Select a shipment, driver and vehicle." });
-
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
-
-        var shipment = await _db.Shipments
-            .Include(x => x.Packages)
-            .FirstOrDefaultAsync(x => x.Id == request.ShipmentId);
-
-        if (shipment == null) return NotFound(new { message = "Shipment not found." });
+        var shipment = await _db.Shipments.FindAsync(request.ShipmentId);
+        if (shipment == null)
+        {
+            return NotFound(new { message = "Shipment not found." });
+        }
 
         if (shipment.Status != "Confirmed")
-            return Conflict(new { message = "Only Confirmed bookings can be assigned." });
-
-        var driver = await _db.Drivers.FirstOrDefaultAsync(x => x.Id == request.DriverId);
-        var vehicle = await _db.Vehicles.FirstOrDefaultAsync(x => x.Id == request.VehicleId);
-
-        if (driver == null || vehicle == null)
-            return BadRequest(new { message = "Driver or vehicle not found." });
-
-        if (driver.Status != "Available" || vehicle.Status != "Available")
-            return Conflict(new { message = "Driver and vehicle must both be Available." });
-
-        if (!vehicle.CargoLengthCm.HasValue ||
-            !vehicle.CargoWidthCm.HasValue ||
-            !vehicle.CargoHeightCm.HasValue ||
-            vehicle.CargoLengthCm.Value <= 0 ||
-            vehicle.CargoWidthCm.Value <= 0 ||
-            vehicle.CargoHeightCm.Value <= 0)
         {
             return Conflict(new
             {
-                message = "Vehicle cargo-compartment dimensions are not configured. Update the vehicle before assigning shipments."
+                message = "Only confirmed shipments can be assigned."
             });
         }
 
-        var vehicleLength = vehicle.CargoLengthCm.Value;
-        var vehicleWidth = vehicle.CargoWidthCm.Value;
-        var vehicleHeight = vehicle.CargoHeightCm.Value;
-
-        if (shipment.Packages.Count > 0)
-        {
-            foreach (var package in shipment.Packages)
-            {
-                if (package.Quantity <= 0 ||
-                    package.LengthCm <= 0 ||
-                    package.WidthCm <= 0 ||
-                    package.HeightCm <= 0 ||
-                    package.WeightKg < 0)
-                {
-                    return Conflict(new
-                    {
-                        message = $"Package '{package.Description}' has invalid quantity, dimensions or weight. Correct the package details before assignment."
-                    });
-                }
-
-                if (!FitsInsideVehicle(
-                    package.LengthCm,
-                    package.WidthCm,
-                    package.HeightCm,
-                    vehicleLength,
-                    vehicleWidth,
-                    vehicleHeight))
-                {
-                    return Conflict(new
-                    {
-                        message = $"Package '{package.Description}' cannot fit inside vehicle {vehicle.RegistrationNumber}, even after rotation."
-                    });
-                }
-            }
-        }
-        else
-        {
-            if (!shipment.LengthCm.HasValue ||
-                !shipment.WidthCm.HasValue ||
-                !shipment.HeightCm.HasValue ||
-                shipment.LengthCm.Value <= 0 ||
-                shipment.WidthCm.Value <= 0 ||
-                shipment.HeightCm.Value <= 0)
-            {
-                return Conflict(new
-                {
-                    message = "Shipment dimensions are missing. Add valid cargo length, width and height before assignment."
-                });
-            }
-
-            if (!FitsInsideVehicle(
-                shipment.LengthCm.Value,
-                shipment.WidthCm.Value,
-                shipment.HeightCm.Value,
-                vehicleLength,
-                vehicleWidth,
-                vehicleHeight))
-            {
-                return Conflict(new
-                {
-                    message = "Shipment dimensions exceed the selected vehicle's cargo compartment, even after rotation."
-                });
-            }
-        }
-
-        var packageWeight = shipment.Packages.Count > 0
-            ? shipment.Packages.Sum(x => x.WeightKg * x.Quantity)
-            : (decimal?)null;
-
-        var requiredWeight = shipment.TotalWeightKg ?? packageWeight;
-
-        if (!requiredWeight.HasValue || requiredWeight.Value <= 0)
+        if (await _db.ShipmentAssignments.AnyAsync(x =>
+            x.ShipmentId == shipment.Id && x.Status == "Active"))
         {
             return Conflict(new
             {
-                message = "Shipment weight is missing. Add a valid total cargo weight before assignment."
+                message = "This shipment already has an active assignment."
             });
         }
 
-        if (requiredWeight.Value > vehicle.CapacityKg)
+        if (await _db.ShipmentConsolidations.AnyAsync(x =>
+            x.ConsolidatedShipmentId == shipment.Id))
         {
             return Conflict(new
             {
-                message = $"Shipment weight ({requiredWeight.Value} kg) exceeds vehicle payload capacity ({vehicle.CapacityKg} kg)."
+                message = "This shipment is already consolidated onto another vehicle."
             });
         }
 
-        var shipmentAssigned = await _db.ShipmentAssignments.AnyAsync(
-            x => x.ShipmentId == request.ShipmentId && x.Status == "Active");
+        var driver = await _db.Drivers.FindAsync(request.DriverId);
+        if (driver == null)
+        {
+            return NotFound(new { message = "Driver not found." });
+        }
 
-        var driverAssigned = await _db.ShipmentAssignments.AnyAsync(
-            x => x.DriverId == request.DriverId && x.Status == "Active");
+        if (driver.Status != "Available")
+        {
+            return Conflict(new
+            {
+                message = "Selected driver is not available."
+            });
+        }
 
-        var vehicleAssigned = await _db.ShipmentAssignments.AnyAsync(
-            x => x.VehicleId == request.VehicleId && x.Status == "Active");
+        var vehicle = await _db.Vehicles.FindAsync(request.VehicleId);
+        if (vehicle == null)
+        {
+            return NotFound(new { message = "Vehicle not found." });
+        }
 
-        if (shipmentAssigned || driverAssigned || vehicleAssigned)
-            return Conflict(new { message = "Shipment, driver or vehicle already has an active assignment." });
+        if (vehicle.Status != "Available")
+        {
+            return Conflict(new
+            {
+                message = "Selected vehicle is not available."
+            });
+        }
+
+        if (shipment.TotalWeightKg.HasValue &&
+            shipment.TotalWeightKg.Value > vehicle.CapacityKg)
+        {
+            return Conflict(new
+            {
+                message = "Shipment weight exceeds the selected vehicle's capacity."
+            });
+        }
 
         var assignment = new ShipmentAssignment
         {
@@ -459,34 +384,102 @@ public class FleetController : ControllerBase
             Status = "Active"
         };
 
-        _db.ShipmentAssignments.Add(assignment);
         shipment.Status = "Assigned";
+        driver.Status = "Assigned";
+        vehicle.Status = "Assigned";
 
-        _db.AuditLogs.Add(new AuditLog
+        _db.ShipmentAssignments.Add(assignment);
+        await _db.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        return Ok(new
         {
-            UserId = UserId(),
-            Action = "SHIPMENT_DRIVER_ASSIGNED",
-            EntityType = "Shipment",
-            EntityId = shipment.Id.ToString(),
-            Details = $"DriverId={driver.Id}; VehicleId={vehicle.Id}",
-            CreatedAtUtc = DateTime.UtcNow
+            assignment.Id,
+            message = "Shipment assigned successfully."
         });
+    }
+
+    // CONSOLIDATION
+    [HttpPost("assignments/consolidate")]
+    public async Task<IActionResult> ConsolidateShipment([FromBody] ConsolidateRequest request)
+    {
+        if (request.PrimaryShipmentId <= 0 || request.VehicleId <= 0)
+            return BadRequest(new { message = "Primary shipment and vehicle are required." });
+
+        long childShipmentId = request.ConsolidatedShipmentId ?? 0;
+        if (childShipmentId <= 0 && !string.IsNullOrWhiteSpace(request.ConsolidatedTrackingNumber))
+        {
+            var found = await _db.Shipments
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.TrackingNumber == request.ConsolidatedTrackingNumber.Trim());
+            if (found != null) childShipmentId = found.Id;
+        }
+
+        if (childShipmentId <= 0)
+            return BadRequest(new { message = "A valid confirmed shipment must be selected to consolidate." });
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+        var primaryAssignment = await _db.ShipmentAssignments
+            .Include(a => a.Shipment)
+            .Include(a => a.Vehicle)
+            .FirstOrDefaultAsync(a =>
+                a.ShipmentId == request.PrimaryShipmentId &&
+                a.VehicleId == request.VehicleId &&
+                a.Status == "Active");
+
+        if (primaryAssignment == null)
+            return NotFound(new { message = "Active primary vehicle assignment not found." });
+
+        var activeRoute = await _db.RoutePlans
+            .FirstOrDefaultAsync(rp => rp.ShipmentAssignmentId == primaryAssignment.Id && rp.Status != "Completed");
+        if (activeRoute != null)
+            return Conflict(new { message = $"Vehicle {primaryAssignment.Vehicle.RegistrationNumber} is already in transit on route {activeRoute.RouteCode} and locked." });
+
+        var childShipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == childShipmentId);
+        if (childShipment == null)
+            return NotFound(new { message = "Selected shipment to consolidate was not found." });
+
+        if (childShipment.Status != "Confirmed")
+            return Conflict(new { message = $"Shipment {childShipment.TrackingNumber} is already {childShipment.Status}." });
+
+        var existingWeight = await _db.ShipmentConsolidations
+            .Where(c => c.PrimaryShipmentAssignmentId == primaryAssignment.Id)
+            .SumAsync(c => c.ConsolidatedShipment.TotalWeightKg ?? 0m);
+
+        var totalLoad = (primaryAssignment.Shipment.TotalWeightKg ?? 0m) + existingWeight + (childShipment.TotalWeightKg ?? 0m);
+        if (totalLoad > primaryAssignment.Vehicle.CapacityKg)
+            return Conflict(new { message = $"Total combined load ({totalLoad:F1} kg) exceeds {primaryAssignment.Vehicle.RegistrationNumber} capacity ({primaryAssignment.Vehicle.CapacityKg:F1} kg)." });
+
+        var maxSeq = await _db.ShipmentConsolidations
+            .Where(c => c.PrimaryShipmentAssignmentId == primaryAssignment.Id)
+            .Select(c => (int?)c.StopSequence)
+            .MaxAsync() ?? 0;
+
+        _db.ShipmentConsolidations.Add(new ShipmentConsolidation
+        {
+            PrimaryShipmentAssignmentId = primaryAssignment.Id,
+            ConsolidatedShipmentId = childShipment.Id,
+            StopSequence = maxSeq + 1,
+            ConsolidatedAtUtc = DateTime.UtcNow
+        });
+
+        childShipment.Status = "Assigned";
 
         await _db.SaveChangesAsync();
         await tx.CommitAsync();
 
         return Ok(new
         {
-            assignment.Id,
-            assignment.ShipmentId,
-            assignment.DriverId,
-            assignment.VehicleId,
-            shipment.Status
+            message = $"{childShipment.TrackingNumber} consolidated onto {primaryAssignment.Vehicle.RegistrationNumber}.",
+            primaryShipmentId = primaryAssignment.ShipmentId,
+            vehicleId = primaryAssignment.VehicleId,
+            consolidatedShipmentId = childShipment.Id
         });
     }
 }
 
-public sealed class VehicleRequest
+public sealed class CreateVehicleRequest
 {
     public string RegistrationNumber { get; set; } = "";
     public string VehicleType { get; set; } = "";
@@ -496,21 +489,39 @@ public sealed class VehicleRequest
     public decimal? CargoHeightCm { get; set; }
 }
 
-public sealed class DriverRequest
+public sealed class UpdateVehicleRequest
+{
+    public string RegistrationNumber { get; set; } = "";
+    public string VehicleType { get; set; } = "";
+    public decimal CapacityKg { get; set; }
+    public decimal? CargoLengthCm { get; set; }
+    public decimal? CargoWidthCm { get; set; }
+    public decimal? CargoHeightCm { get; set; }
+}
+
+public sealed class StatusUpdateRequest
+{
+    public string Status { get; set; } = "";
+}
+
+public sealed class CreateDriverRequest
 {
     public string FullName { get; set; } = "";
     public string? Phone { get; set; }
     public string LicenseNumber { get; set; } = "";
 }
 
-public sealed class AssignmentRequest
+public sealed class CreateAssignmentRequest
 {
     public long ShipmentId { get; set; }
     public long DriverId { get; set; }
     public long VehicleId { get; set; }
 }
 
-public sealed class StatusRequest
+public sealed class ConsolidateRequest
 {
-    public string Status { get; set; } = "";
+    public long PrimaryShipmentId { get; set; }
+    public long VehicleId { get; set; }
+    public long? ConsolidatedShipmentId { get; set; }
+    public string? ConsolidatedTrackingNumber { get; set; }
 }

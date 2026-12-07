@@ -66,7 +66,7 @@ public sealed class LoadOptimizationController : ControllerBase
         return await Allowed() ? null : Forbid();
     }
 
-    // Existing manual optimization endpoint.
+    // Manual / consolidated optimization endpoint.
     [HttpPost("optimize")]
     public async Task<IActionResult> Optimize(
         [FromBody] LoadOptimizationRequest request)
@@ -83,6 +83,193 @@ public sealed class LoadOptimizationController : ControllerBase
         {
             return BadRequest(new { message = ex.Message });
         }
+    }
+
+    // Lists all saved optimization runs across the fleet from MySQL.
+    [HttpGet("runs")]
+    public async Task<IActionResult> GetAllRuns()
+    {
+        var denied = await CheckPermission();
+        if (denied != null)
+            return denied;
+
+        var runs = await _db.OptimizationRuns
+            .AsNoTracking()
+            .OrderByDescending(x => x.CreatedAtUtc)
+            .Take(50)
+            .Select(x => new
+            {
+                id = x.Id,
+                shipmentId = x.ShipmentId,
+                trackingNumber = x.Shipment.TrackingNumber,
+                origin = x.Shipment.Origin,
+                destination = x.Shipment.Destination,
+                vehicleId = x.VehicleId,
+                registrationNumber = x.Vehicle.RegistrationNumber,
+                algorithm = x.Algorithm,
+                status = x.Status,
+                isFeasible = x.IsFeasible,
+                totalPackages = x.TotalPackages,
+                placedPackages = x.PlacedPackages,
+                unplacedPackages = x.UnplacedPackages,
+                totalWeightKg = x.TotalWeightKg,
+                usedWeightKg = x.UsedWeightKg,
+                volumeUtilizationPercent = x.VolumeUtilizationPercent,
+                weightUtilizationPercent = x.WeightUtilizationPercent,
+                createdAtUtc = x.CreatedAtUtc
+            })
+            .ToListAsync();
+
+        return Ok(runs);
+    }
+
+    // Persists a manual/consolidated 3D optimization run directly to MySQL.
+    [HttpPost("shipments/{shipmentId:long}/vehicles/{vehicleId:long}/runs")]
+    public async Task<IActionResult> SaveShipmentRun(
+        long shipmentId,
+        long vehicleId,
+        [FromBody] SaveOptimizationRunRequest request)
+    {
+        var denied = await CheckPermission();
+        if (denied != null)
+            return denied;
+
+        var userId = UserId();
+        if (!userId.HasValue)
+            return Forbid();
+
+        var assignment = await _db.ShipmentAssignments
+            .Include(x => x.Shipment)
+                .ThenInclude(x => x.Packages)
+            .Include(x => x.Vehicle)
+            .FirstOrDefaultAsync(x =>
+                x.ShipmentId == shipmentId &&
+                x.VehicleId == vehicleId &&
+                x.Status == "Active");
+
+        if (assignment == null)
+            return NotFound(new { message = "Active shipment-vehicle assignment not found." });
+
+        var vehicle = assignment.Vehicle;
+        var shipment = assignment.Shipment;
+
+        LoadOptimizationResponse? snapshot = null;
+        if (!string.IsNullOrWhiteSpace(request.ResultSnapshotJson))
+        {
+            try
+            {
+                snapshot = JsonSerializer.Deserialize<LoadOptimizationResponse>(
+                    request.ResultSnapshotJson,
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch
+            {
+                snapshot = null;
+            }
+        }
+
+        var fallbackPackage = shipment.Packages.OrderBy(p => p.Id).FirstOrDefault();
+        if (fallbackPackage == null && (snapshot?.Placements?.Count > 0 || snapshot?.UnplacedItems?.Count > 0))
+        {
+            fallbackPackage = new ShipmentPackage
+            {
+                ShipmentId = shipment.Id,
+                PackageCode = shipment.TrackingNumber,
+                Description = shipment.CargoName ?? $"Cargo ({shipment.TrackingNumber})",
+                Category = shipment.CargoCategory,
+                Quantity = Math.Max(1, shipment.PackageCount ?? 1),
+                LengthCm = shipment.LengthCm ?? 100m,
+                WidthCm = shipment.WidthCm ?? 100m,
+                HeightCm = shipment.HeightCm ?? 100m,
+                WeightKg = shipment.TotalWeightKg ?? 1m,
+                IsFragile = shipment.IsFragile ?? false
+            };
+            _db.ShipmentPackages.Add(fallbackPackage);
+            await _db.SaveChangesAsync();
+        }
+
+        var run = new OptimizationRun
+        {
+            ShipmentId = shipmentId,
+            VehicleId = vehicleId,
+            CreatedByUserId = userId.Value,
+            Algorithm = "ExtremePoint3D-Heuristic",
+            Status = string.IsNullOrWhiteSpace(request.Status) ? "Feasible" : request.Status,
+            IsFeasible = snapshot?.IsFeasible ?? !string.Equals(request.Status, "Partial", StringComparison.OrdinalIgnoreCase),
+
+            VehicleLengthCm = vehicle.CargoLengthCm ?? 1000m,
+            VehicleWidthCm = vehicle.CargoWidthCm ?? 250m,
+            VehicleHeightCm = vehicle.CargoHeightCm ?? 250m,
+            VehicleCapacityKg = vehicle.CapacityKg,
+
+            TotalPackages = request.TotalPackages,
+            PlacedPackages = request.PlacedPackages,
+            UnplacedPackages = Math.Max(0, request.TotalPackages - request.PlacedPackages),
+
+            TotalWeightKg = request.TotalWeightKg,
+            UsedWeightKg = snapshot?.PlacedCargoWeightKg ?? request.TotalWeightKg,
+            WeightUtilizationPercent = request.WeightUtilizationPercent,
+            VolumeUtilizationPercent = request.VolumeUtilizationPercent,
+
+            Warnings = JsonSerializer.Serialize(snapshot?.Warnings ?? new List<string>()),
+            CreatedAtUtc = DateTime.UtcNow
+        };
+
+        if (fallbackPackage != null && snapshot != null)
+        {
+            foreach (var item in snapshot.Placements ?? new List<PackagePlacementDto>())
+            {
+                run.Placements.Add(new PackagePlacement
+                {
+                    ShipmentPackageId = fallbackPackage.Id,
+                    UnitNumber = item.UnitNumber,
+                    PackageDescription = item.Description ?? fallbackPackage.Description,
+                    LengthCm = item.LengthCm,
+                    WidthCm = item.WidthCm,
+                    HeightCm = item.HeightCm,
+                    WeightKg = item.WeightKg,
+                    IsFragile = item.IsFragile,
+                    PlacementStatus = "Placed",
+                    X = item.X,
+                    Y = item.Y,
+                    Z = item.Z,
+                    Orientation = item.Orientation ?? "Default"
+                });
+            }
+
+            foreach (var item in snapshot.UnplacedItems ?? new List<UnplacedPackageDto>())
+            {
+                run.Placements.Add(new PackagePlacement
+                {
+                    ShipmentPackageId = fallbackPackage.Id,
+                    UnitNumber = item.UnitNumber,
+                    PackageDescription = item.Description ?? fallbackPackage.Description,
+                    LengthCm = fallbackPackage.LengthCm,
+                    WidthCm = fallbackPackage.WidthCm,
+                    HeightCm = fallbackPackage.HeightCm,
+                    WeightKg = item.WeightKg,
+                    IsFragile = fallbackPackage.IsFragile,
+                    PlacementStatus = "Unplaced",
+                    X = null,
+                    Y = null,
+                    Z = null,
+                    Orientation = null,
+                    UnplacedReason = item.Reason ?? "No valid placement."
+                });
+            }
+        }
+
+        _db.OptimizationRuns.Add(run);
+        await _db.SaveChangesAsync();
+
+        return Ok(new
+        {
+            id = run.Id,
+            optimizationRunId = run.Id,
+            shipmentId = run.ShipmentId,
+            vehicleId = run.VehicleId,
+            createdAtUtc = run.CreatedAtUtc
+        });
     }
 
     // Lists shipments that have a currently active vehicle assignment.
@@ -336,7 +523,6 @@ public sealed class LoadOptimizationController : ControllerBase
             });
         }
 
-        // Save the run and all unit placements atomically.
         await using var transaction = await _db.Database.BeginTransactionAsync();
 
         try
@@ -512,4 +698,15 @@ public sealed class LoadOptimizationController : ControllerBase
             result = response
         });
     }
+}
+
+public sealed class SaveOptimizationRunRequest
+{
+    public string Status { get; set; } = "Feasible";
+    public int PlacedPackages { get; set; }
+    public int TotalPackages { get; set; }
+    public decimal TotalWeightKg { get; set; }
+    public decimal VolumeUtilizationPercent { get; set; }
+    public decimal WeightUtilizationPercent { get; set; }
+    public string? ResultSnapshotJson { get; set; }
 }

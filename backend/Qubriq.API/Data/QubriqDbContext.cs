@@ -10,6 +10,13 @@ public class QubriqDbContext : DbContext
     {
     }
     // Predictive Intelligence
+
+
+    public DbSet<ShipmentConsolidation> ShipmentConsolidations => Set<ShipmentConsolidation>();
+    public DbSet<RoutePlan> RoutePlans => Set<RoutePlan>();
+    public DbSet<RouteLeg> RouteLegs => Set<RouteLeg>();
+    public DbSet<VehicleTelemetryLog> VehicleTelemetryLogs => Set<VehicleTelemetryLog>();
+
     public DbSet<HistoricalLaneRecord> HistoricalLaneRecords => Set<HistoricalLaneRecord>();
     public DbSet<ShipmentTrackingEvent> ShipmentTrackingEvents => Set<ShipmentTrackingEvent>();
     public DbSet<ShipmentPrediction> ShipmentPredictions => Set<ShipmentPrediction>();
@@ -782,6 +789,100 @@ public class QubriqDbContext : DbContext
             entity.HasIndex(x => x.ShipmentId);
             entity.HasIndex(x => x.ShipmentPredictionId).IsUnique();
         });
+
+        // ==========================================
+        // MULTI-STOP CONSOLIDATION, ROUTES & TELEMETRY
+        // ==========================================
+
+        modelBuilder.Entity<ShipmentConsolidation>(entity =>
+        {
+            entity.ToTable("ShipmentConsolidations");
+            entity.HasKey(x => x.Id);
+
+            entity.HasOne(x => x.PrimaryShipmentAssignment)
+                .WithMany()
+                .HasForeignKey(x => x.PrimaryShipmentAssignmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.ConsolidatedShipment)
+                .WithMany()
+                .HasForeignKey(x => x.ConsolidatedShipmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(x => x.ConsolidatedShipmentId).IsUnique();
+            entity.HasIndex(x => x.PrimaryShipmentAssignmentId);
+        });
+
+        modelBuilder.Entity<RoutePlan>(entity =>
+        {
+            entity.ToTable("RoutePlans");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.RouteCode).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.CorridorType).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.TotalDistanceKm).HasPrecision(10, 2);
+            entity.Property(x => x.EstimatedFuelCostInr).HasPrecision(12, 2);
+
+            entity.HasOne(x => x.ShipmentAssignment)
+                .WithMany()
+                .HasForeignKey(x => x.ShipmentAssignmentId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasOne(x => x.OptimizationRun)
+                .WithMany()
+                .HasForeignKey(x => x.OptimizationRunId)
+                .OnDelete(DeleteBehavior.SetNull);
+
+            entity.HasIndex(x => x.RouteCode).IsUnique();
+            entity.HasIndex(x => x.ShipmentAssignmentId);
+            entity.HasIndex(x => x.Status);
+        });
+
+        modelBuilder.Entity<RouteLeg>(entity =>
+        {
+            entity.ToTable("RouteLegs");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.FromHub).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.ToHub).HasMaxLength(150).IsRequired();
+            entity.Property(x => x.DistanceKm).HasPrecision(10, 2);
+            entity.Property(x => x.LegStatus).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.RiskPercent).HasPrecision(5, 2);
+
+            entity.HasOne(x => x.RoutePlan)
+                .WithMany(x => x.Legs)
+                .HasForeignKey(x => x.RoutePlanId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasIndex(x => new { x.RoutePlanId, x.Sequence }).IsUnique();
+        });
+
+        modelBuilder.Entity<VehicleTelemetryLog>(entity =>
+        {
+            entity.ToTable("VehicleTelemetryLogs");
+            entity.HasKey(x => x.Id);
+
+            entity.Property(x => x.Latitude).HasPrecision(10, 7);
+            entity.Property(x => x.Longitude).HasPrecision(10, 7);
+            entity.Property(x => x.SpeedKmh).HasPrecision(6, 2);
+            entity.Property(x => x.CorridorStatus).HasMaxLength(40).IsRequired();
+
+            entity.HasOne(x => x.RoutePlan)
+                .WithMany(x => x.TelemetryLogs)
+                .HasForeignKey(x => x.RoutePlanId)
+                .OnDelete(DeleteBehavior.Cascade);
+
+            entity.HasOne(x => x.Vehicle)
+                .WithMany()
+                .HasForeignKey(x => x.VehicleId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+            entity.HasIndex(x => x.RoutePlanId);
+            entity.HasIndex(x => x.RecordedAtUtc);
+        });
+
+        
     }
     
 }

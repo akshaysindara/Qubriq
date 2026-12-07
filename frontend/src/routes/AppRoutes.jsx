@@ -1,9 +1,8 @@
 ﻿import { Routes, Route, Navigate } from "react-router-dom";
 import PredictiveIntelligencePage from "../pages/PredictiveIntelligencePage";
-
 import RoutesPage from "../pages/RoutesPage";
-
 import LiveTrackingPage from "../pages/LiveTrackingPage";
+import CompliancePage from "../pages/CompliancePage";
 
 import { useAuth } from "../context/AuthContext";
 import { getRoleHome } from "./roleHome";
@@ -35,14 +34,11 @@ const internalRoles = ["Admin", "OperationsDispatcher"];
 
 const modules = [
     { path: "fleet", title: "Fleet & Capacity Planning", description: "Manage vehicles, driver assignments and shipment allocation.", component: FleetPage },
-
-    { path: "compliance", title: "Compliance & E-Way Bill Management", description: "Manage shipment documents, E-Way Bill validity and compliance checks." },
+    { path: "compliance", title: "Compliance & E-Way Bill Management", description: "Manage shipment documents, E-Way Bill validity and compliance checks.", component: CompliancePage },
     { path: "routes", title: "Route & Transportation Planning", description: "Plan trips, compare routes and check delivery feasibility and E-Way Bill validity.", component: RoutesPage },
     { path: "tracking", title: "Live Tracking", description: "Track active vehicles and shipments in real time.", component: LiveTrackingPage },
     { path: "predictions", title: "Predictive Intelligence", description: "AI-powered delay, breakdown, exception and demand predictions.", component: PredictiveIntelligencePage },
-   { path: "network", title: "Network Disruption Intelligence", description: "Visualize logistics dependencies and plan disruption recovery actions.", component: NetworkIntelligencePage },
-    //{ path: "whatsapp", title: "Qubriq Connect - WhatsApp Agent", description: "Manage WhatsApp integration and customer conversations." },
-    { path: "analytics", title: "Analytics", description: "Analytics workspace." }
+    { path: "network", title: "Network Disruption Intelligence", description: "Visualize logistics dependencies and plan disruption recovery actions.", component: NetworkIntelligencePage }
 ];
 
 function HomeRedirect() {
@@ -84,7 +80,6 @@ function AppRoutes() {
 
                     <Route element={<ProtectedRoute allowedRoles={["Admin"]} />}>
                         <Route path="customers" element={<CustomersPage />} />
-                        <Route path="finance" element={<ModulePage title="Finance" description="Finance workspace." />} />
                         <Route path="settings" element={<AdminSettingsPage />} />
                     </Route>
 
@@ -116,10 +111,3 @@ function AppRoutes() {
 }
 
 export default AppRoutes;
-
-
-
-
-
-
-

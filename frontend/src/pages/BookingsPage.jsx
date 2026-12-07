@@ -2,13 +2,10 @@
 import { useLocation, useNavigate } from "react-router-dom";
 import { bookingService } from "../services/bookingService";
 import { dispatcherService } from "../services/dispatcherService";
+import { fleetService } from "../services/fleetService";
 import { loadOptimizationService } from "../services/loadOptimizationService";
 import { useAuth } from "../context/AuthContext";
-import {
-    evaluateCorridorMatch,
-    readConsolidatedAssignments,
-    saveConsolidatedAssignment
-} from "../utils/corridorMatcher";
+import { evaluateCorridorMatch } from "../utils/corridorMatcher";
 import "../styles/dashboard.css";
 import "../styles/bookings.css";
 
@@ -24,7 +21,6 @@ const STANDARD_HUBS = [
 ];
 
 const CUSTOM_HUBS_STORAGE_KEY = "qubriq_custom_hubs";
-const SAVED_RUNS_STORAGE_KEY = "qubriq_saved_load_runs";
 
 function readStoredHubs() {
     try {
@@ -55,32 +51,6 @@ function saveCustomHubs(newHubs) {
     } catch {
         return readStoredHubs();
     }
-}
-
-function readAllConsolidatedBookings() {
-    const map = { ...readConsolidatedAssignments() };
-    try {
-        const rawRuns = window.localStorage.getItem(SAVED_RUNS_STORAGE_KEY);
-        const runsByShipment = rawRuns ? JSON.parse(rawRuns) : {};
-        Object.values(runsByShipment).forEach((runList) => {
-            const latest = Array.isArray(runList) ? runList[0] : null;
-            if (!latest?.bookings) return;
-            latest.bookings.forEach((b) => {
-                if (b.bookingId && !map[b.bookingId]) {
-                    map[b.bookingId] = {
-                        bookingId: b.bookingId,
-                        shipmentId: latest.shipmentId,
-                        vehicleId: latest.vehicleId,
-                        registrationNumber: latest.registrationNumber,
-                        primaryTrackingNumber: latest.trackingNumber
-                    };
-                }
-            });
-        });
-    } catch {
-        // Ignore storage parse errors
-    }
-    return map;
 }
 
 const emptyForm = {
@@ -119,12 +89,41 @@ function formatDate(value) {
 
 function statusBadgeClass(status) {
     const normalized = (status || "").toLowerCase();
-    if (normalized === "confirmed" || normalized === "assigned")
+    if (
+        normalized === "confirmed" ||
+        normalized === "assigned" ||
+        normalized === "intransit" ||
+        normalized === "in transit" ||
+        normalized === "delivered"
+    ) {
         return "bk-badge bk-badge-confirmed";
+    }
     if (normalized === "draft") return "bk-badge bk-badge-draft";
-    if (normalized === "cancelled" || normalized === "rejected")
+    if (normalized === "cancelled" || normalized === "rejected") {
         return "bk-badge bk-badge-danger";
+    }
     return "bk-badge bk-badge-neutral";
+}
+
+function formatBookingStatusLabel(status, assignedVehicle) {
+    const raw = (status || "").trim();
+    const normalized = raw.toLowerCase();
+
+    let displayStatus = raw || "Unknown";
+    if (normalized === "intransit" || normalized === "in transit") {
+        displayStatus = "In Transit";
+    }
+
+    if (
+        assignedVehicle &&
+        (normalized === "assigned" ||
+            normalized === "intransit" ||
+            normalized === "in transit")
+    ) {
+        return `${displayStatus} (${assignedVehicle})`;
+    }
+
+    return displayStatus;
 }
 
 function priorityBadgeClass(priority) {
@@ -265,11 +264,6 @@ function BookingsPage() {
         };
     }, [showForm, canSelectCustomer]);
 
-    const consolidatedBookingsMap = useMemo(
-        () => readAllConsolidatedBookings(),
-        [bookings, reloadToken]
-    );
-
     const hubOptions = useMemo(() => {
         const seen = new Set();
         const list = [];
@@ -343,22 +337,27 @@ function BookingsPage() {
         }
     }
 
-    function sendToVehicleLoadPlan(assignment, bookingId) {
-        saveConsolidatedAssignment(bookingId, {
-            shipmentId: assignment.shipmentId,
-            vehicleId: assignment.vehicleId,
-            registrationNumber: assignment.registrationNumber,
-            primaryTrackingNumber: assignment.trackingNumber,
-            origin: assignment.origin,
-            destination: assignment.destination
-        });
+    async function sendToVehicleLoadPlan(assignment, booking) {
+        setError("");
+        try {
+            await fleetService.consolidate({
+                primaryShipmentId: Number(assignment.shipmentId),
+                vehicleId: Number(assignment.vehicleId),
+                consolidatedShipmentId: Number(booking.id)
+            });
 
-        navigate("/app/load-optimization", {
-            state: {
-                preselectAssignmentKey: `${assignment.shipmentId}:${assignment.vehicleId}`,
-                consolidateBookingId: bookingId
-            }
-        });
+            navigate("/app/load-optimization", {
+                state: {
+                    preselectAssignmentKey: `${assignment.shipmentId}:${assignment.vehicleId}`,
+                    consolidateBookingId: booking.bookingId
+                }
+            });
+        } catch (err) {
+            setError(
+                err.message ||
+                    `Unable to load ${booking.bookingId} onto ${assignment.registrationNumber}.`
+            );
+        }
     }
 
     function openCreateForm() {
@@ -470,21 +469,19 @@ function BookingsPage() {
         try {
             const result = await bookingService.create(payload);
             const newTracking = result?.trackingNumber || "";
+            const newShipmentId = result?.id;
 
             setStoredHubs(saveCustomHubs([resolvedOrigin, resolvedDestination]));
 
-            if (consolidateTarget && newTracking) {
+            if (consolidateTarget && newShipmentId) {
                 const targetPlan = activeAssignments.find(
                     (a) => `${a.shipmentId}:${a.vehicleId}` === consolidateTarget
                 );
                 if (targetPlan) {
-                    saveConsolidatedAssignment(newTracking, {
-                        shipmentId: targetPlan.shipmentId,
-                        vehicleId: targetPlan.vehicleId,
-                        registrationNumber: targetPlan.registrationNumber,
-                        primaryTrackingNumber: targetPlan.trackingNumber,
-                        origin: targetPlan.origin,
-                        destination: targetPlan.destination
+                    await fleetService.consolidate({
+                        primaryShipmentId: Number(targetPlan.shipmentId),
+                        vehicleId: Number(targetPlan.vehicleId),
+                        consolidatedShipmentId: Number(newShipmentId)
                     });
                 }
 
@@ -517,9 +514,11 @@ function BookingsPage() {
 
     const totalCount = bookings.length;
     const confirmedCount = bookings.filter(
-        (b) => b.status === "Confirmed" && !consolidatedBookingsMap[b.bookingId]
+        (b) => String(b.status || "").toLowerCase() === "confirmed"
     ).length;
-    const draftCount = bookings.filter((b) => b.status === "Draft").length;
+    const draftCount = bookings.filter(
+        (b) => String(b.status || "").toLowerCase() === "draft"
+    ).length;
     const totalWeight = bookings.reduce(
         (sum, b) => sum + (Number(b.weight) || 0),
         0
@@ -626,20 +625,26 @@ function BookingsPage() {
                     </div>
 
                     <div className="bk-filter-pills" role="tablist">
-                        {["All", "Confirmed", "Draft"].map((tab) => (
-                            <button
-                                key={tab}
-                                type="button"
-                                role="tab"
-                                aria-selected={status === tab}
-                                className={`bk-pill ${
-                                    status === tab ? "active" : ""
-                                }`}
-                                onClick={() => setStatus(tab)}
-                            >
-                                {tab === "All" ? "All Bookings" : tab}
-                            </button>
-                        ))}
+                        {["All", "Confirmed", "Assigned", "InTransit", "Delivered", "Draft"].map(
+                            (tab) => (
+                                <button
+                                    key={tab}
+                                    type="button"
+                                    role="tab"
+                                    aria-selected={status === tab}
+                                    className={`bk-pill ${
+                                        status === tab ? "active" : ""
+                                    }`}
+                                    onClick={() => setStatus(tab)}
+                                >
+                                    {tab === "All"
+                                        ? "All Bookings"
+                                        : tab === "InTransit"
+                                        ? "In Transit"
+                                        : tab}
+                                </button>
+                            )
+                        )}
                     </div>
                 </div>
 
@@ -693,26 +698,18 @@ function BookingsPage() {
                             </thead>
                             <tbody>
                                 {bookings.map((booking) => {
-                                    const consolidatedInfo =
-                                        consolidatedBookingsMap[booking.bookingId] ||
-                                        null;
                                     const effectiveStatus =
-                                        consolidatedInfo &&
-                                        booking.status === "Confirmed"
-                                            ? "Assigned"
-                                            : booking.status;
-                                    const statusLabel =
-                                        consolidatedInfo &&
-                                        booking.status === "Confirmed"
-                                            ? `Assigned (${consolidatedInfo.registrationNumber})`
-                                            : effectiveStatus || "Unknown";
+                                        booking.status || "Unknown";
+                                    const normalizedStatus =
+                                        effectiveStatus.toLowerCase();
+                                    const statusLabel = formatBookingStatusLabel(
+                                        effectiveStatus,
+                                        booking.assignedVehicle
+                                    );
 
                                     const matchingAssignment =
                                         canSelectCustomer &&
-                                        effectiveStatus !== "Assigned" &&
-                                        effectiveStatus !== "Delivered" &&
-                                        effectiveStatus !== "Cancelled" &&
-                                        effectiveStatus !== "Rejected"
+                                        normalizedStatus === "confirmed"
                                             ? activeAssignments
                                                   .map((a) => ({
                                                       assignment: a,
@@ -805,7 +802,7 @@ function BookingsPage() {
                                                             onClick={() =>
                                                                 sendToVehicleLoadPlan(
                                                                     matchingVehicle,
-                                                                    booking.bookingId
+                                                                    booking
                                                                 )
                                                             }
                                                         >
@@ -818,8 +815,8 @@ function BookingsPage() {
 
                                                     {canSelectCustomer && (
                                                         <div className="bk-inline-actions">
-                                                            {effectiveStatus ===
-                                                                "Draft" && (
+                                                            {normalizedStatus ===
+                                                                "draft" && (
                                                                 <>
                                                                     <button
                                                                         type="button"
@@ -847,10 +844,10 @@ function BookingsPage() {
                                                                     </button>
                                                                 </>
                                                             )}
-                                                            {(effectiveStatus ===
-                                                                "Draft" ||
-                                                                effectiveStatus ===
-                                                                    "Confirmed") && (
+                                                            {(normalizedStatus ===
+                                                                "draft" ||
+                                                                normalizedStatus ===
+                                                                    "confirmed") && (
                                                                 <button
                                                                     type="button"
                                                                     className="bk-action-btn muted"

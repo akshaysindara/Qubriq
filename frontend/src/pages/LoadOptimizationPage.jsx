@@ -7,16 +7,12 @@ import LoadScene3D from "../components/loadOptimization/LoadScene3D";
 import {
     evaluateCorridorMatch,
     getOrderedCorridorStops,
-    normalizeHub,
-    readConsolidatedAssignments,
-    removeConsolidatedAssignment,
-    saveConsolidatedAssignment
+    normalizeHub
 } from "../utils/corridorMatcher";
 import "../styles/dashboard.css";
 import "../styles/load-optimization.css";
 
 const SPECS_STORAGE_KEY = "qubriq_booking_specs";
-const SAVED_RUNS_STORAGE_KEY = "qubriq_saved_load_runs";
 
 const number = (value, digits = 1) => {
     const parsed = Number(value);
@@ -29,47 +25,6 @@ const PRIORITY_RANK = {
     Normal: 3,
     Low: 4
 };
-
-function readLocalRunsMap() {
-    try {
-        const raw = window.localStorage.getItem(SAVED_RUNS_STORAGE_KEY);
-        const parsed = raw ? JSON.parse(raw) : {};
-        return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-        return {};
-    }
-}
-
-function getAllLocalRuns() {
-    const map = readLocalRunsMap();
-    const all = [];
-    Object.values(map).forEach((list) => {
-        if (Array.isArray(list)) all.push(...list);
-    });
-    return all.sort(
-        (a, b) => new Date(b.createdAtUtc || 0) - new Date(a.createdAtUtc || 0)
-    );
-}
-
-function getLocalRunsForShipment(shipmentId) {
-    const map = readLocalRunsMap();
-    const list = map[String(shipmentId)];
-    return Array.isArray(list) ? list : [];
-}
-
-function saveLocalRunForShipment(shipmentId, runEntry) {
-    try {
-        const map = readLocalRunsMap();
-        const key = String(shipmentId);
-        const existing = Array.isArray(map[key]) ? map[key] : [];
-        const updated = [runEntry, ...existing].slice(0, 15);
-        map[key] = updated;
-        window.localStorage.setItem(SAVED_RUNS_STORAGE_KEY, JSON.stringify(map));
-        return updated;
-    } catch {
-        return [runEntry];
-    }
-}
 
 function persistInlineSpecs(trackingNumber, pkg) {
     if (!trackingNumber) return;
@@ -96,7 +51,7 @@ function persistInlineSpecs(trackingNumber, pkg) {
 
 const createPackageFromBooking = (index = 1, assignment = {}, booking = null) => {
     const rawQty = Number(booking?.packageCount);
-    const qty = rawQty > 0 ? rawQty : 0;
+    const qty = rawQty > 0 ? rawQty : 1;
     const totalWt = Number(booking?.totalWeightKg ?? booking?.weight ?? 0);
     const unitWt =
         totalWt > 0 && qty > 0
@@ -110,9 +65,9 @@ const createPackageFromBooking = (index = 1, assignment = {}, booking = null) =>
     const tracking =
         booking?.bookingId || booking?.trackingNumber || assignment.trackingNumber || "";
     const destination =
-        booking?.deliveryLocation || assignment.destination || "";
+        booking?.deliveryLocation || booking?.destination || assignment.destination || "";
     const origin =
-        booking?.pickupLocation || assignment.origin || "";
+        booking?.pickupLocation || booking?.origin || assignment.origin || "";
     const baseName =
         booking?.cargoName ||
         booking?.cargoType ||
@@ -125,6 +80,7 @@ const createPackageFromBooking = (index = 1, assignment = {}, booking = null) =>
 
     return {
         id: `booking-pkg-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
+        shipmentId: booking?.id ?? booking?.shipmentId ?? assignment.shipmentId,
         packageCode: tracking || `PKG-${String(index).padStart(2, "0")}`,
         description: baseName,
         origin,
@@ -198,13 +154,14 @@ export default function LoadOptimizationPage() {
     const location = useLocation();
     const navigate = useNavigate();
     const [assignments, setAssignments] = useState([]);
+    const [fleetAssignments, setFleetAssignments] = useState([]);
     const [allBookings, setAllBookings] = useState([]);
     const [bookingsMap, setBookingsMap] = useState({});
     const [selectedKey, setSelectedKey] = useState("");
     const [extraBookingId, setExtraBookingId] = useState("");
     const [bookingPackages, setBookingPackages] = useState([]);
     const [runs, setRuns] = useState([]);
-    const [fleetRuns, setFleetRuns] = useState(() => getAllLocalRuns());
+    const [fleetRuns, setFleetRuns] = useState([]);
     const [response, setResponse] = useState(null);
     const [runId, setRunId] = useState(null);
     const [loading, setLoading] = useState(true);
@@ -267,8 +224,7 @@ export default function LoadOptimizationPage() {
                 b.bookingId &&
                 b.bookingId !== selected.trackingNumber &&
                 !loadedCodes.has(b.bookingId) &&
-                b.status !== "Cancelled" &&
-                b.status !== "Rejected"
+                String(b.status || "").toLowerCase() === "confirmed"
         );
 
         const corridorMatches = [];
@@ -294,41 +250,31 @@ export default function LoadOptimizationPage() {
         return { sameDestinationBookings: corridorMatches, otherBookings: others };
     }, [allBookings, selected, bookingPackages]);
 
-    function buildInitialManifestForAssignment(target, map) {
+    function buildManifestFromMySql(target, map, fAssignments) {
         const basePkg = createPackageFromBooking(
             1,
             target,
             map[target.trackingNumber] || null
         );
-        const consolidatedMap = readConsolidatedAssignments();
-        const extraIds = Object.values(consolidatedMap)
+
+        const consolidatedCodes = (Array.isArray(fAssignments) ? fAssignments : [])
             .filter(
-                (entry) =>
-                    entry?.bookingId &&
-                    entry.bookingId !== target.trackingNumber &&
-                    `${entry.shipmentId}:${entry.vehicleId}` ===
-                        `${target.shipmentId}:${target.vehicleId}`
+                (fa) =>
+                    fa.isConsolidated &&
+                    fa.trackingNumber &&
+                    fa.trackingNumber !== target.trackingNumber &&
+                    `${fa.vehicleId}` === `${target.vehicleId}` &&
+                    fa.status?.includes(target.trackingNumber)
             )
-            .map((entry) => entry.bookingId);
+            .map((fa) => fa.trackingNumber);
 
-        const localRuns = getLocalRunsForShipment(target.shipmentId);
-        const latestRunBookingIds = Array.isArray(localRuns[0]?.bookings)
-            ? localRuns[0].bookings
-                  .map((b) => b.bookingId)
-                  .filter((id) => id && id !== target.trackingNumber)
-            : [];
-
-        const combinedExtraIds = Array.from(
-            new Set([...extraIds, ...latestRunBookingIds])
-        );
-
-        if (combinedExtraIds.length === 0) {
+        if (consolidatedCodes.length === 0) {
             return [basePkg];
         }
 
-        const extraPkgs = combinedExtraIds
-            .map((id, idx) =>
-                map[id] ? createPackageFromBooking(idx + 2, target, map[id]) : null
+        const extraPkgs = consolidatedCodes
+            .map((code, idx) =>
+                map[code] ? createPackageFromBooking(idx + 2, target, map[code]) : null
             )
             .filter(Boolean);
 
@@ -346,33 +292,20 @@ export default function LoadOptimizationPage() {
                 .getShipmentRuns(shipmentId)
                 .catch(() => []);
             const backendRuns = Array.isArray(apiHistory) ? apiHistory : [];
-            const localRuns = getLocalRunsForShipment(shipmentId);
-            const backendIds = new Set(backendRuns.map((r) => String(r.id)));
-            const merged = [
-                ...localRuns.filter((r) => !backendIds.has(String(r.id))),
-                ...backendRuns
-            ];
-            setRuns(merged);
-            setFleetRuns(getAllLocalRuns());
+            setRuns(backendRuns);
 
-            if (autoPreviewLatest && merged.length > 0) {
-                const latest = merged[0];
-                if (latest.snapshot) {
-                    setResponse(latest.snapshot);
-                    setRunId(latest.id);
-                } else if (latest.id) {
-                    const payload = await loadOptimizationService
-                        .getRun(latest.id)
-                        .catch(() => null);
-                    const result = normalizeResult(payload);
-                    if (result) {
-                        setResponse(result);
-                        setRunId(latest.id);
-                    }
+            if (autoPreviewLatest && backendRuns.length > 0 && backendRuns[0].id) {
+                const payload = await loadOptimizationService
+                    .getRun(backendRuns[0].id)
+                    .catch(() => null);
+                const result = normalizeResult(payload);
+                if (result) {
+                    setResponse(result);
+                    setRunId(backendRuns[0].id);
                 }
             }
         } catch (err) {
-            setRuns(getLocalRunsForShipment(shipmentId));
+            setRuns([]);
             setError(err.message || "Unable to load saved optimization runs.");
         } finally {
             setHistoryLoading(false);
@@ -383,11 +316,14 @@ export default function LoadOptimizationPage() {
         setLoading(true);
         setError("");
         try {
-            const [data, fetchedBookings, confirmedShipments] = await Promise.all([
-                loadOptimizationService.getAssignedShipments(),
-                bookingService.getAll().catch(() => []),
-                fleetService.getShipments().catch(() => [])
-            ]);
+            const [data, fetchedBookings, confirmedShipments, fAssignList, allDbRuns] =
+                await Promise.all([
+                    loadOptimizationService.getAssignedShipments(),
+                    bookingService.getAll().catch(() => []),
+                    fleetService.getShipments().catch(() => []),
+                    fleetService.getAssignments().catch(() => []),
+                    loadOptimizationService.getAllRuns().catch(() => [])
+                ]);
 
             const cachedSpecs = bookingService.getCachedSpecs();
             const shipmentMap = {};
@@ -405,7 +341,8 @@ export default function LoadOptimizationPage() {
                     widthCm: b.widthCm || ship.widthCm || cached.widthCm,
                     heightCm: b.heightCm || ship.heightCm || cached.heightCm,
                     packageCount: b.packageCount || ship.packageCount || cached.packageCount,
-                    totalWeightKg: b.totalWeightKg ?? b.weight ?? ship.weightKg ?? cached.totalWeightKg,
+                    totalWeightKg:
+                        b.totalWeightKg ?? b.weight ?? ship.weightKg ?? cached.totalWeightKg,
                     isFragile: b.isFragile ?? cached.isFragile
                 };
             });
@@ -419,9 +356,14 @@ export default function LoadOptimizationPage() {
             });
             setBookingsMap(map);
 
+            const fList = Array.isArray(fAssignList) ? fAssignList : [];
+            setFleetAssignments(fList);
+
+            const dbRunsList = Array.isArray(allDbRuns) ? allDbRuns : [];
+            setFleetRuns(dbRunsList);
+
             const list = Array.isArray(data) ? data : [];
             setAssignments(list);
-            setFleetRuns(getAllLocalRuns());
 
             const navState = location.state;
             if (navState?.preselectAssignmentKey && !selectedKey) {
@@ -431,21 +373,10 @@ export default function LoadOptimizationPage() {
                         navState.preselectAssignmentKey
                 );
                 if (target) {
-                    if (navState.consolidateBookingId) {
-                        saveConsolidatedAssignment(navState.consolidateBookingId, {
-                            shipmentId: target.shipmentId,
-                            vehicleId: target.vehicleId,
-                            registrationNumber: target.registrationNumber,
-                            primaryTrackingNumber: target.trackingNumber,
-                            origin: target.origin,
-                            destination: target.destination
-                        });
-                    }
-
                     setSelectedKey(navState.preselectAssignmentKey);
                     if (!target.packages?.length) {
                         setBookingPackages(
-                            buildInitialManifestForAssignment(target, map)
+                            buildManifestFromMySql(target, map, fList)
                         );
                     } else {
                         setBookingPackages([]);
@@ -467,24 +398,22 @@ export default function LoadOptimizationPage() {
                     setRunId(null);
                 } else if (!currentItem.packages?.length) {
                     setBookingPackages(
-                        buildInitialManifestForAssignment(currentItem, map)
+                        buildManifestFromMySql(currentItem, map, fList)
                     );
                 }
             } else if (list.length > 0) {
-                // Auto-select the first assignment that already has a saved run (or the first active assignment)
-                const localRunsMap = readLocalRunsMap();
+                const shipmentIdsWithRuns = new Set(
+                    dbRunsList.map((r) => String(r.shipmentId))
+                );
                 const defaultTarget =
-                    list.find(
-                        (x) =>
-                            Array.isArray(localRunsMap[String(x.shipmentId)]) &&
-                            localRunsMap[String(x.shipmentId)].length > 0
-                    ) || list[0];
+                    list.find((x) => shipmentIdsWithRuns.has(String(x.shipmentId))) ||
+                    list[0];
 
                 const defaultKey = `${defaultTarget.shipmentId}:${defaultTarget.vehicleId}`;
                 setSelectedKey(defaultKey);
                 if (!defaultTarget.packages?.length) {
                     setBookingPackages(
-                        buildInitialManifestForAssignment(defaultTarget, map)
+                        buildManifestFromMySql(defaultTarget, map, fList)
                     );
                 } else {
                     setBookingPackages([]);
@@ -512,7 +441,6 @@ export default function LoadOptimizationPage() {
         setError("");
         if (!key) {
             setBookingPackages([]);
-            setFleetRuns(getAllLocalRuns());
             return;
         }
 
@@ -523,7 +451,7 @@ export default function LoadOptimizationPage() {
 
         if (!item.packages?.length) {
             setBookingPackages(
-                buildInitialManifestForAssignment(item, bookingsMap)
+                buildManifestFromMySql(item, bookingsMap, fleetAssignments)
             );
         } else {
             setBookingPackages([]);
@@ -540,42 +468,52 @@ export default function LoadOptimizationPage() {
         );
         if (item && !item.packages?.length) {
             setBookingPackages(
-                buildInitialManifestForAssignment(item, bookingsMap)
+                buildManifestFromMySql(item, bookingsMap, fleetAssignments)
             );
         }
         await loadHistoryForShipment(runRecord.shipmentId, false);
         await openRun(runRecord.id);
     }
 
-    function addBookingToVehicle(booking) {
+    async function addBookingToVehicle(booking) {
         if (!booking || !selected) return;
-        saveConsolidatedAssignment(booking.bookingId, {
-            shipmentId: selected.shipmentId,
-            vehicleId: selected.vehicleId,
-            registrationNumber: selected.registrationNumber,
-            primaryTrackingNumber: selected.trackingNumber,
-            origin: selected.origin,
-            destination: selected.destination
-        });
+        setError("");
+        try {
+            await fleetService.consolidate({
+                primaryShipmentId: Number(selected.shipmentId),
+                vehicleId: Number(selected.vehicleId),
+                consolidatedShipmentId: Number(booking.id),
+                consolidatedTrackingNumber: booking.bookingId
+            });
 
-        setBookingPackages((prev) =>
-            sortPackagesForTransit(
-                [
-                    ...prev,
-                    createPackageFromBooking(prev.length + 1, selected, booking)
-                ],
-                selected.origin,
-                selected.destination
-            )
-        );
+            setBookingPackages((prev) =>
+                sortPackagesForTransit(
+                    [
+                        ...prev,
+                        createPackageFromBooking(prev.length + 1, selected, booking)
+                    ],
+                    selected.origin,
+                    selected.destination
+                )
+            );
+            setMessage(
+                `${booking.bookingId} consolidated onto ${selected.registrationNumber} in MySQL.`
+            );
+            await refreshAssignments();
+        } catch (err) {
+            setError(
+                err.message ||
+                    `Unable to consolidate ${booking.bookingId} onto ${selected.registrationNumber}.`
+            );
+        }
     }
 
-    function mergeBookingIntoLoad() {
+    async function mergeBookingIntoLoad() {
         if (!extraBookingId) return;
         const booking = bookingsMap[extraBookingId];
         if (!booking) return;
 
-        addBookingToVehicle(booking);
+        await addBookingToVehicle(booking);
         setExtraBookingId("");
     }
 
@@ -593,63 +531,8 @@ export default function LoadOptimizationPage() {
     function removeBookingPackage(id) {
         setBookingPackages((prev) => {
             if (prev.length <= 1) return prev;
-            const target = prev.find((pkg) => pkg.id === id);
-            if (target?.packageCode && target.packageCode !== selected?.trackingNumber) {
-                removeConsolidatedAssignment(target.packageCode);
-            }
             return prev.filter((pkg) => pkg.id !== id);
         });
-    }
-
-    function buildLocalRunRecord(result, manifestPackages) {
-        const localId = `L-${Date.now().toString().slice(-5)}`;
-        const uniqueStops = getOrderedCorridorStops(
-            selected.origin,
-            manifestPackages.map((p) => p.destination),
-            selected.destination
-        );
-
-        manifestPackages.forEach((p) => {
-            if (p.packageCode && p.packageCode !== selected.trackingNumber) {
-                saveConsolidatedAssignment(p.packageCode, {
-                    shipmentId: selected.shipmentId,
-                    vehicleId: selected.vehicleId,
-                    registrationNumber: selected.registrationNumber,
-                    primaryTrackingNumber: selected.trackingNumber,
-                    origin: selected.origin,
-                    destination: selected.destination
-                });
-            }
-        });
-
-        return {
-            id: localId,
-            isLocal: true,
-            shipmentId: selected.shipmentId,
-            vehicleId: selected.vehicleId,
-            registrationNumber: selected.registrationNumber,
-            trackingNumber: selected.trackingNumber,
-            origin: selected.origin,
-            destination: selected.destination,
-            stops: uniqueStops,
-            bookings: manifestPackages.map((p) => ({
-                bookingId: p.packageCode,
-                description: p.description,
-                destination: normalizeHub(p.destination || selected.destination),
-                quantity: Number(p.quantity || 1),
-                weightKg: Number(p.weightKg || 0) * Number(p.quantity || 1),
-                priority: p.priority || "Normal"
-            })),
-            totalWeightKg: totalCargoWeight,
-            createdAtUtc: new Date().toISOString(),
-            status: result.isFeasible ? "Feasible" : "Partial",
-            placedPackages: result.placedPackages ?? 0,
-            totalPackages: result.totalPackages ?? 0,
-            volumeUtilizationPercent: result.volumeUtilizationPercent ?? 0,
-            weightUtilizationPercent:
-                result.weightUtilizationPercent ?? result.payloadUtilizationPercent ?? 0,
-            snapshot: result
-        };
     }
 
     async function runOptimization() {
@@ -670,19 +553,12 @@ export default function LoadOptimizationPage() {
                 if (!result)
                     throw new Error("The optimization API returned an empty result.");
 
-                const record = buildLocalRunRecord(result, selected.packages);
-                if (payload.optimizationRunId) {
-                    record.id = payload.optimizationRunId;
-                    record.isLocal = false;
-                }
-                saveLocalRunForShipment(selected.shipmentId, record);
-
                 setResponse(result);
-                setRunId(record.id);
+                setRunId(payload.optimizationRunId ?? null);
                 setMessage(
                     result.isFeasible
-                        ? "3D loading plan generated and saved. Vehicle is now unlocked for Route & Transportation."
-                        : "Partial loading plan saved. Review unplaced cargo."
+                        ? "3D loading plan generated and saved to MySQL. Vehicle is now unlocked for Route & Transportation."
+                        : "Partial loading plan saved to MySQL. Review unplaced cargo."
                 );
 
                 await loadHistoryForShipment(selected.shipmentId, false);
@@ -695,6 +571,8 @@ export default function LoadOptimizationPage() {
                 orderedPackages.forEach((p) => persistInlineSpecs(p.packageCode, p));
 
                 const manualRequest = {
+                    shipmentId: Number(selected.shipmentId),
+                    vehicleId: Number(selected.vehicleId),
                     vehicleLengthCm: Number(selected.lengthCm),
                     vehicleWidthCm: Number(selected.widthCm),
                     vehicleHeightCm: Number(selected.heightCm),
@@ -716,18 +594,36 @@ export default function LoadOptimizationPage() {
                 if (!result)
                     throw new Error("The optimization API returned an empty result.");
 
-                const record = buildLocalRunRecord(result, orderedPackages);
-                saveLocalRunForShipment(selected.shipmentId, record);
+                let savedId = payload.optimizationRunId ?? null;
+                if (!savedId) {
+                    const persisted = await loadOptimizationService
+                        .saveShipmentRun(selected.shipmentId, selected.vehicleId, {
+                            status: result.isFeasible ? "Feasible" : "Partial",
+                            placedPackages: result.placedPackages ?? 0,
+                            totalPackages: result.totalPackages ?? 0,
+                            totalWeightKg: totalCargoWeight,
+                            volumeUtilizationPercent: result.volumeUtilizationPercent ?? 0,
+                            weightUtilizationPercent:
+                                result.weightUtilizationPercent ??
+                                result.payloadUtilizationPercent ??
+                                0,
+                            resultSnapshotJson: JSON.stringify(result)
+                        })
+                        .catch(() => null);
+                    savedId = persisted?.id ?? null;
+                }
 
                 setResponse(result);
-                setRunId(record.id);
+                setRunId(savedId);
                 setMessage(
                     result.isFeasible
-                        ? "3D multi-stop loading plan generated and saved in LIFO unloading order. Vehicle is ready for Route & Transportation."
-                        : "Partial 3D loading plan saved. Review unplaced cargo."
+                        ? "3D multi-stop loading plan generated and saved to MySQL in LIFO unloading order. Vehicle is ready for Route & Transportation."
+                        : "Partial 3D loading plan saved to MySQL. Review unplaced cargo."
                 );
 
                 await loadHistoryForShipment(selected.shipmentId, false);
+                const updatedAllRuns = await loadOptimizationService.getAllRuns().catch(() => []);
+                if (Array.isArray(updatedAllRuns)) setFleetRuns(updatedAllRuns);
             }
         } catch (err) {
             if (err.status === 401)
@@ -747,22 +643,12 @@ export default function LoadOptimizationPage() {
         setError("");
         setMessage("");
         try {
-            const localMatch =
-                runs.find((r) => String(r.id) === String(id) && r.snapshot) ||
-                fleetRuns.find((r) => String(r.id) === String(id) && r.snapshot);
-            if (localMatch) {
-                setResponse(localMatch.snapshot);
-                setRunId(id);
-                setMessage(`Loaded saved optimization run #${id}.`);
-                return;
-            }
-
             const payload = await loadOptimizationService.getRun(id);
             const result = normalizeResult(payload);
             if (!result) throw new Error("The saved optimization run is empty.");
             setResponse(result);
             setRunId(id);
-            setMessage(`Loaded saved optimization run #${id}.`);
+            setMessage(`Loaded saved optimization run #${id} from MySQL.`);
         } catch (err) {
             setError(err.message || "Unable to open saved run.");
         } finally {
@@ -900,8 +786,8 @@ export default function LoadOptimizationPage() {
                                     : "View all fleet saved runs..."}
                             </option>
                             {assignments.map((x) => {
-                                const runCount = getLocalRunsForShipment(
-                                    x.shipmentId
+                                const runCount = fleetRuns.filter(
+                                    (r) => String(r.shipmentId) === String(x.shipmentId)
                                 ).length;
                                 return (
                                     <option
@@ -996,8 +882,7 @@ export default function LoadOptimizationPage() {
                                     <tr>
                                         <th>Run ID</th>
                                         <th>Vehicle</th>
-                                        <th>Corridor & Stops</th>
-                                        <th>Bookings</th>
+                                        <th>Corridor</th>
                                         <th>Placed</th>
                                         <th>Vol.</th>
                                         <th>Status</th>
@@ -1018,16 +903,9 @@ export default function LoadOptimizationPage() {
                                                 </strong>
                                             </td>
                                             <td>
-                                                {r.origin} →{" "}
-                                                {(r.stops || [r.destination]).join(
-                                                    " → "
-                                                )}
-                                            </td>
-                                            <td>
-                                                {(r.bookings || [])
-                                                    .map((b) => b.bookingId)
-                                                    .join(", ") ||
-                                                    r.trackingNumber}
+                                                {r.origin && r.destination
+                                                    ? `${r.origin} → ${r.destination}`
+                                                    : r.trackingNumber || "—"}
                                             </td>
                                             <td>
                                                 {r.placedPackages} /{" "}
@@ -1186,7 +1064,7 @@ export default function LoadOptimizationPage() {
                                             </optgroup>
                                         )}
                                         {otherBookings.length > 0 && (
-                                            <optgroup label="Other Active Bookings">
+                                            <optgroup label="Other Confirmed Bookings">
                                                 {otherBookings.map((b) => (
                                                     <option
                                                         key={b.bookingId}
@@ -1435,7 +1313,7 @@ export default function LoadOptimizationPage() {
                                     <h2>Saved Optimization Runs</h2>
                                     <p>
                                         Previously computed packing layouts for
-                                        this shipment.
+                                        this shipment in MySQL.
                                     </p>
                                 </div>
                             </div>

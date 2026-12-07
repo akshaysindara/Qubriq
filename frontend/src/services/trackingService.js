@@ -1,25 +1,5 @@
-import { routeService } from "./routeService";
-import { readConsolidatedAssignments } from "../utils/corridorMatcher";
-
-const ROUTE_PLANS_STORAGE_KEY = "qubriq_approved_route_plans";
-const TRACKING_STATE_STORAGE_KEY = "qubriq_live_tracking_state";
-
-function readStorage(key, fallback) {
-    try {
-        const raw = window.localStorage.getItem(key);
-        return raw ? JSON.parse(raw) : fallback;
-    } catch {
-        return fallback;
-    }
-}
-
-function writeStorage(key, value) {
-    try {
-        window.localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-        // Ignore storage limits
-    }
-}
+import { apiRequest } from "./apiClient";
+import { getHubCoord } from "../utils/corridorMatcher";
 
 function interpolateCoord(start, end, ratio) {
     const t = Math.max(0, Math.min(1, ratio));
@@ -29,258 +9,106 @@ function interpolateCoord(start, end, ratio) {
     };
 }
 
-function buildInitialTrackingState(plan) {
-    const route = plan.route;
-    const originCoord = route.coords?.[0] || { lat: 19.076, lng: 72.8777 };
-    const bookings = plan.consolidatedBookings?.length
-        ? plan.consolidatedBookings
-        : [
-              {
-                  bookingId: plan.trackingNumber,
-                  destination: route.orderedHubs?.[route.orderedHubs.length - 1] || "",
-                  weightKg: plan.loadedWeightKg || 0,
-                  priority: "Normal"
-              }
-          ];
+function mapApiTripToViewModel(item) {
+    const orderedHubs = item.legs?.length
+        ? [item.legs[0].fromHub, ...item.legs.map((l) => l.toHub)]
+        : [];
+    const coords = orderedHubs.map((h) => ({ name: h, ...getHubCoord(h) }));
+
+    const currentLegIdx = Math.max(
+        0,
+        Math.min(
+            (item.telemetry?.currentLegSequence || 1) - 1,
+            Math.max(0, coords.length - 2)
+        )
+    );
+    const legPct = item.telemetry?.legProgressPercent ?? 0;
+
+    const computedCoord =
+        coords.length >= 2
+            ? interpolateCoord(
+                  coords[currentLegIdx],
+                  coords[currentLegIdx + 1],
+                  legPct / 100
+              )
+            : {
+                  lat: Number(item.telemetry?.latitude || 19.076),
+                  lng: Number(item.telemetry?.longitude || 72.8777)
+              };
 
     const bookingStatuses = {};
-    bookings.forEach((b) => {
-        bookingStatuses[b.bookingId] = {
-            bookingId: b.bookingId,
-            destination: b.destination,
-            weightKg: b.weightKg,
-            status: "In Transit",
-            deliveredAtUtc: null
-        };
+    (item.bookings || []).forEach((b) => {
+        bookingStatuses[b.bookingId] = b;
     });
 
     return {
-        routeId: plan.routeId,
-        assignmentKey: plan.assignmentKey,
-        registrationNumber: plan.registrationNumber,
-        trackingNumber: plan.trackingNumber,
-        currentLegIndex: 0,
-        legProgressPercent: 12,
-        speedKmh: 58,
-        corridorStatus: "On Schedule",
-        delayMinutes: 0,
-        currentCoord: originCoord,
-        bookingStatuses,
-        events: [
-            {
-                id: `EVT-${Date.now()}-1`,
-                type: "Dispatched",
-                hub: route.orderedHubs?.[0] || "Origin Hub",
-                message: `Vehicle ${plan.registrationNumber} dispatched on ${route.label} (${plan.routeId}).`,
-                timestampUtc: plan.approvedAtUtc || new Date().toISOString()
-            },
-            {
-                id: `EVT-${Date.now()}-2`,
-                type: "InTransit",
-                hub: `${route.legs?.[0]?.fromHub || "Origin"} → ${route.legs?.[0]?.toHub || "Stop 1"}`,
-                message: `En route on Leg #1 with ${bookings.length} consolidated consignment${bookings.length === 1 ? "" : "s"}.`,
-                timestampUtc: new Date().toISOString()
+        plan: {
+            id: item.id,
+            routeId: item.routeId,
+            assignmentKey: item.assignmentKey,
+            registrationNumber: item.registrationNumber,
+            trackingNumber: item.trackingNumber,
+            route: {
+                label:
+                    item.corridorType === "Alternate"
+                        ? "Alternate Bypass Corridor"
+                        : "Primary Express Corridor",
+                orderedHubs,
+                coords,
+                legs: item.legs || [],
+                totalDistanceKm: item.totalDistanceKm
             }
-        ]
+        },
+        driverName: item.driverName,
+        live: {
+            routeId: item.routeId,
+            currentLegIndex: currentLegIdx,
+            legProgressPercent: legPct,
+            speedKmh: Number(item.telemetry?.speedKmh || 0),
+            corridorStatus: item.telemetry?.corridorStatus || "On Schedule",
+            delayMinutes: item.telemetry?.delayMinutes || 0,
+            currentCoord: computedCoord,
+            bookingStatuses,
+            events: item.events || []
+        }
     };
 }
 
 export const trackingService = {
     async getActiveTrips() {
-        const workspace = await routeService.getPlanningWorkspace().catch(() => ({
-            assignments: []
-        }));
-        const approvedMap = readStorage(ROUTE_PLANS_STORAGE_KEY, {});
-        const stateMap = readStorage(TRACKING_STATE_STORAGE_KEY, {});
-        const consolidatedMap = readConsolidatedAssignments();
-
-        const plans = Object.values(approvedMap);
-        let stateDirty = false;
-
-        const trips = plans.map((plan) => {
-            const matchedAssignment = workspace.assignments.find(
-                (a) => a.assignmentKey === plan.assignmentKey
-            );
-            const driverName =
-                matchedAssignment?.driverName ||
-                Object.values(consolidatedMap).find(
-                    (c) => c.registrationNumber === plan.registrationNumber
-                )?.driverName ||
-                "Assigned Driver";
-
-            let live = stateMap[plan.routeId];
-            if (!live) {
-                live = buildInitialTrackingState(plan);
-                stateMap[plan.routeId] = live;
-                stateDirty = true;
-            }
-
-            return {
-                plan,
-                driverName,
-                live
-            };
-        });
-
-        if (stateDirty) {
-            writeStorage(TRACKING_STATE_STORAGE_KEY, stateMap);
-        }
-
-        return trips;
+        const list = await apiRequest("/api/tracking/active");
+        return (Array.isArray(list) ? list : []).map(mapApiTripToViewModel);
     },
 
-    advanceTelemetryStep(routeId, plan) {
-        const stateMap = readStorage(TRACKING_STATE_STORAGE_KEY, {});
-        const live = stateMap[routeId] || buildInitialTrackingState(plan);
-        const legs = plan.route?.legs || [];
+    async advanceTelemetryStep(routeId, plan, currentLive) {
         const coords = plan.route?.coords || [];
+        const idx = currentLive?.currentLegIndex ?? 0;
+        const nextPct = Math.min(100, (currentLive?.legProgressPercent ?? 0) + 35);
+        const pos =
+            coords.length >= 2
+                ? interpolateCoord(
+                      coords[idx],
+                      coords[Math.min(idx + 1, coords.length - 1)],
+                      nextPct / 100
+                  )
+                : { lat: 19.076, lng: 72.8777 };
 
-        if (!legs.length || live.corridorStatus === "Completed") {
-            return live;
-        }
-
-        let nextLegIdx = live.currentLegIndex;
-        let nextProgress = live.legProgressPercent + 30;
-        const events = [...live.events];
-        const bookingStatuses = { ...live.bookingStatuses };
-        let corridorStatus = live.delayMinutes > 0 ? "Delayed" : "On Schedule";
-        let speedKmh = Math.floor(52 + Math.random() * 14);
-
-        if (nextProgress >= 100) {
-            const completedLeg = legs[nextLegIdx];
-            const arrivedHub = completedLeg.toHub;
-
-            events.unshift({
-                id: `EVT-${Date.now()}-ARR`,
-                type: "ArrivedAtHub",
-                hub: arrivedHub,
-                message: `Arrived at ${arrivedHub} Hub (Leg #${completedLeg.sequence} completed · ${completedLeg.distanceKm} km).`,
-                timestampUtc: new Date().toISOString()
-            });
-
-            // Deliver any bookings destined for this hub
-            Object.values(bookingStatuses).forEach((b) => {
-                if (
-                    b.status !== "Delivered" &&
-                    (b.destination || "").trim().toLowerCase() ===
-                        arrivedHub.trim().toLowerCase()
-                ) {
-                    bookingStatuses[b.bookingId] = {
-                        ...b,
-                        status: "Delivered",
-                        deliveredAtUtc: new Date().toISOString()
-                    };
-                    events.unshift({
-                        id: `EVT-${Date.now()}-POD-${b.bookingId}`,
-                        type: "Delivered",
-                        hub: arrivedHub,
-                        message: `Consignment ${b.bookingId} (${b.weightKg} kg) unloaded & delivered at ${arrivedHub}.`,
-                        timestampUtc: new Date().toISOString()
-                    });
-                }
-            });
-
-            if (nextLegIdx + 1 < legs.length) {
-                nextLegIdx += 1;
-                nextProgress = 10;
-                const upcomingLeg = legs[nextLegIdx];
-                events.unshift({
-                    id: `EVT-${Date.now()}-DEP`,
-                    type: "InTransit",
-                    hub: `${upcomingLeg.fromHub} → ${upcomingLeg.toHub}`,
-                    message: `Departed ${arrivedHub} toward ${upcomingLeg.toHub} (Leg #${upcomingLeg.sequence}).`,
-                    timestampUtc: new Date().toISOString()
-                });
-            } else {
-                nextProgress = 100;
-                corridorStatus = "Completed";
-                speedKmh = 0;
-                Object.values(bookingStatuses).forEach((b) => {
-                    if (b.status !== "Delivered") {
-                        bookingStatuses[b.bookingId] = {
-                            ...b,
-                            status: "Delivered",
-                            deliveredAtUtc: new Date().toISOString()
-                        };
-                    }
-                });
-                events.unshift({
-                    id: `EVT-${Date.now()}-FIN`,
-                    type: "Completed",
-                    hub: arrivedHub,
-                    message: `All legs completed. Trip ${routeId} closed at ${arrivedHub}.`,
-                    timestampUtc: new Date().toISOString()
-                });
-            }
-        } else {
-            const activeLeg = legs[nextLegIdx];
-            events.unshift({
-                id: `EVT-${Date.now()}-GPS`,
-                type: "Telemetry",
-                hub: `${activeLeg.fromHub} → ${activeLeg.toHub}`,
-                message: `GPS ping: ${nextProgress}% along ${activeLeg.fromHub} → ${activeLeg.toHub} at ${speedKmh} km/h.`,
-                timestampUtc: new Date().toISOString()
-            });
-        }
-
-        const startCoord = coords[nextLegIdx] || coords[0] || { lat: 19.076, lng: 72.8777 };
-        const endCoord =
-            coords[Math.min(nextLegIdx + 1, coords.length - 1)] || startCoord;
-        const currentCoord = interpolateCoord(
-            startCoord,
-            endCoord,
-            nextProgress / 100
-        );
-
-        const updated = {
-            ...live,
-            currentLegIndex: nextLegIdx,
-            legProgressPercent: nextProgress,
-            speedKmh,
-            corridorStatus,
-            currentCoord,
-            bookingStatuses,
-            events: events.slice(0, 30)
-        };
-
-        stateMap[routeId] = updated;
-        writeStorage(TRACKING_STATE_STORAGE_KEY, stateMap);
-        return updated;
+        return apiRequest(`/api/tracking/${routeId}/step`, {
+            method: "POST",
+            body: JSON.stringify({
+                latitude: pos.lat,
+                longitude: pos.lng,
+                speedKmh: 58
+            })
+        });
     },
 
-    reportTrafficDelay(routeId, plan, extraMinutes = 45) {
-        const stateMap = readStorage(TRACKING_STATE_STORAGE_KEY, {});
-        const live = stateMap[routeId] || buildInitialTrackingState(plan);
-        const legs = plan.route?.legs || [];
-        const activeLeg = legs[live.currentLegIndex] || legs[0];
-
-        const updated = {
-            ...live,
-            corridorStatus: "Delayed",
-            delayMinutes: (live.delayMinutes || 0) + extraMinutes,
-            speedKmh: 24,
-            events: [
-                {
-                    id: `EVT-${Date.now()}-DLY`,
-                    type: "Delayed",
-                    hub: activeLeg ? `${activeLeg.fromHub} → ${activeLeg.toHub}` : "Corridor",
-                    message: `Corridor congestion alert (+${extraMinutes} mins variance). Alternate bypass reroute recommended.`,
-                    timestampUtc: new Date().toISOString()
-                },
-                ...live.events
-            ].slice(0, 30)
-        };
-
-        stateMap[routeId] = updated;
-        writeStorage(TRACKING_STATE_STORAGE_KEY, stateMap);
-        return updated;
-    },
-
-    resetTripSimulation(routeId, plan) {
-        const stateMap = readStorage(TRACKING_STATE_STORAGE_KEY, {});
-        const fresh = buildInitialTrackingState(plan);
-        stateMap[routeId] = fresh;
-        writeStorage(TRACKING_STATE_STORAGE_KEY, stateMap);
-        return fresh;
+    async reportTrafficDelay(routeId, extraMinutes = 45) {
+        return apiRequest(`/api/tracking/${routeId}/delay`, {
+            method: "POST",
+            body: JSON.stringify({
+                delayMinutes: extraMinutes
+            })
+        });
     }
 };

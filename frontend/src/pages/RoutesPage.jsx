@@ -275,24 +275,27 @@ export default function RoutesPage() {
         }
     }
 
-    function handleApproveRoute() {
+    async function handleApproveRoute() {
         if (!selectedAssignment || !activeRoute) return;
-        const status = disruptionMode ? "Rerouted & Approved" : "Approved";
-        const saved = routeService.approveRoutePlan(
-            selectedAssignment,
-            activeRoute,
-            status
-        );
-        setAssignments((prev) =>
-            prev.map((a) =>
-                a.assignmentKey === selectedAssignment.assignmentKey
-                    ? { ...a, savedRoutePlan: saved }
-                    : a
-            )
-        );
-        setMessage(
-            `Route Plan ${saved.routeId} (${activeRoute.label}) locked for ${selectedAssignment.registrationNumber} and ready for Live Tracking.`
-        );
+        setComputing(true);
+        setError("");
+        try {
+            const status = disruptionMode ? "Rerouted & Approved" : "Approved";
+            const saved = await routeService.approveRoutePlan(
+                selectedAssignment,
+                activeRoute,
+                status
+            );
+            await loadWorkspace(selectedAssignment.assignmentKey);
+            setMessage(
+                saved.message ||
+                    `Route Plan ${saved.routeId} locked in database for ${selectedAssignment.registrationNumber}.`
+            );
+        } catch (err) {
+            setError(err.message || "Unable to approve and dispatch route.");
+        } finally {
+            setComputing(false);
+        }
     }
 
     const loadRun = selectedAssignment?.latestLoadRun || null;

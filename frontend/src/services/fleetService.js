@@ -1,34 +1,68 @@
 import { apiRequest } from "./apiClient";
 
-const BASE = "/api/fleet";
-
 export const fleetService = {
-    getVehicles: () => apiRequest(`${BASE}/vehicles`),
-    addVehicle: (data) => apiRequest(`${BASE}/vehicles`, {
-        method: "POST",
-        body: JSON.stringify(data)
-    }),
-    updateVehicle: (id, data) => apiRequest(`${BASE}/vehicles/${id}`, {
-        method: "PUT",
-        body: JSON.stringify(data)
-    }),
-    updateVehicleStatus: (id, status) => apiRequest(`${BASE}/vehicles/${id}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({ status })
-    }),
-    getDrivers: () => apiRequest(`${BASE}/drivers`),
-    addDriver: (data) => apiRequest(`${BASE}/drivers`, {
-        method: "POST",
-        body: JSON.stringify(data)
-    }),
-    updateDriverStatus: (id, status) => apiRequest(`${BASE}/drivers/${id}/status`, {
-        method: "PATCH",
-        body: JSON.stringify({ status })
-    }),
-    getAssignments: () => apiRequest(`${BASE}/assignments`),
-    assign: (data) => apiRequest(`${BASE}/assignments`, {
-        method: "POST",
-        body: JSON.stringify(data)
-    }),
-    getShipments: () => apiRequest("/api/dispatcher/shipments?status=Confirmed")
+    getVehicles() {
+        return apiRequest("/api/fleet/vehicles");
+    },
+
+    createVehicle(payload) {
+        return apiRequest("/api/fleet/vehicles", {
+            method: "POST",
+            body: JSON.stringify(payload)
+        });
+    },
+
+    updateVehicle(id, payload) {
+        return apiRequest(`/api/fleet/vehicles/${id}`, {
+            method: "PUT",
+            body: JSON.stringify(payload)
+        });
+    },
+
+    updateVehicleStatus(id, status) {
+        return apiRequest(`/api/fleet/vehicles/${id}/status`, {
+            method: "PATCH",
+            body: JSON.stringify({ status })
+        });
+    },
+
+    getDrivers() {
+        return apiRequest("/api/fleet/drivers");
+    },
+
+    createDriver(payload) {
+        return apiRequest("/api/fleet/drivers", {
+            method: "POST",
+            body: JSON.stringify(payload)
+        });
+    },
+
+    updateDriverStatus(id, status) {
+        return apiRequest(`/api/fleet/drivers/${id}/status`, {
+            method: "PATCH",
+            body: JSON.stringify({ status })
+        });
+    },
+
+    getShipments() {
+        return apiRequest("/api/bookings?status=Confirmed");
+    },
+
+    getAssignments() {
+        return apiRequest("/api/fleet/assignments");
+    },
+
+    createAssignment(payload) {
+        return apiRequest("/api/fleet/assignments", {
+            method: "POST",
+            body: JSON.stringify(payload)
+        });
+    },
+
+    consolidate(payload) {
+        return apiRequest("/api/fleet/assignments/consolidate", {
+            method: "POST",
+            body: JSON.stringify(payload)
+        });
+    }
 };

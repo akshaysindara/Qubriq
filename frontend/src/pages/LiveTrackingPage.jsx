@@ -187,20 +187,30 @@ export default function LiveTrackingPage() {
         [trips, selectedRouteId]
     );
 
-    function handleAdvanceStep() {
+    async function handleAdvanceStep() {
         if (!activeTrip) return;
-        const updatedLive = trackingService.advanceTelemetryStep(
-            activeTrip.plan.routeId,
-            activeTrip.plan
-        );
-        setTrips((prev) =>
-            prev.map((t) =>
-                t.plan.routeId === activeTrip.plan.routeId
-                    ? { ...t, live: updatedLive }
-                    : t
-            )
-        );
-        setMessage(updatedLive.events[0]?.message || "Telemetry updated.");
+        try {
+            await trackingService.advanceTelemetryStep(
+                activeTrip.plan.routeId,
+                activeTrip.plan,
+                activeTrip.live
+            );
+            await loadTrips(activeTrip.plan.routeId);
+            setMessage(`GPS telemetry & hub milestones synced to MySQL for ${activeTrip.plan.routeId}.`);
+        } catch (err) {
+            setMessage(err.message || "Unable to record telemetry step.");
+        }
+    }
+
+    async function handleSimulateDelay() {
+        if (!activeTrip) return;
+        try {
+            await trackingService.reportTrafficDelay(activeTrip.plan.routeId, 45);
+            await loadTrips(activeTrip.plan.routeId);
+            setMessage("Congestion delay logged to MySQL. Trigger rerouting in Route & Transportation if needed.");
+        } catch (err) {
+            setMessage(err.message || "Unable to report delay.");
+        }
     }
 
     function handleSimulateDelay() {

@@ -3,13 +3,12 @@ import { apiRequest } from "./apiClient";
 const BASE = "/api/load-optimization";
 
 export const loadOptimizationService = {
-    // Retained for backward compatibility with the original manual optimizer.
-    optimize: request => apiRequest(`${BASE}/optimize`, {
-        method: "POST",
-        body: JSON.stringify(request)
-    }),
+    optimize: (request) =>
+        apiRequest(`${BASE}/optimize`, {
+            method: "POST",
+            body: JSON.stringify(request)
+        }),
 
-    // Fleet-integrated endpoints.
     getAssignedShipments: () => apiRequest(`${BASE}/assigned-shipments`),
 
     optimizeShipment: (shipmentId, vehicleId) =>
@@ -17,8 +16,16 @@ export const loadOptimizationService = {
             method: "POST"
         }),
 
-    getShipmentRuns: shipmentId =>
+    saveShipmentRun: (shipmentId, vehicleId, payload) =>
+        apiRequest(`${BASE}/shipments/${shipmentId}/vehicles/${vehicleId}/runs`, {
+            method: "POST",
+            body: JSON.stringify(payload)
+        }),
+
+    getAllRuns: () => apiRequest(`${BASE}/runs`),
+
+    getShipmentRuns: (shipmentId) =>
         apiRequest(`${BASE}/shipments/${shipmentId}/runs`),
 
-    getRun: runId => apiRequest(`${BASE}/runs/${runId}`)
+    getRun: (runId) => apiRequest(`${BASE}/runs/${runId}`)
 };
