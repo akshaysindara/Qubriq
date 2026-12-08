@@ -19,29 +19,106 @@ public class FleetController : ControllerBase
         _db = db;
     }
 
+    private async Task ReconcileFleetAvailabilityAsync()
+    {
+        var staleAssignments = await _db.ShipmentAssignments
+            .Include(a => a.Shipment)
+            .Where(a => a.Status == "Active" &&
+                        (a.Shipment.Status == "Delivered" || a.Shipment.Status == "Cancelled"))
+            .ToListAsync();
+
+        var now = DateTime.UtcNow;
+        foreach (var a in staleAssignments)
+        {
+            a.Status = a.Shipment.Status == "Cancelled" ? "Cancelled" : "Completed";
+            a.ReleasedAtUtc ??= now;
+        }
+
+        var unclosedCompleted = await _db.ShipmentAssignments
+            .Where(a => (a.Status == "Completed" || a.Status == "Cancelled") && a.ReleasedAtUtc == null)
+            .ToListAsync();
+
+        foreach (var a in unclosedCompleted)
+        {
+            a.ReleasedAtUtc = now;
+        }
+
+        if (staleAssignments.Count > 0 || unclosedCompleted.Count > 0)
+        {
+            await _db.SaveChangesAsync();
+        }
+
+        var activeVehicleIds = (await _db.ShipmentAssignments
+            .AsNoTracking()
+            .Where(a => a.Status == "Active" && a.ReleasedAtUtc == null)
+            .Select(a => a.VehicleId)
+            .ToListAsync()).ToHashSet();
+
+        var activeDriverIds = (await _db.ShipmentAssignments
+            .AsNoTracking()
+            .Where(a => a.Status == "Active" && a.ReleasedAtUtc == null)
+            .Select(a => a.DriverId)
+            .ToListAsync()).ToHashSet();
+
+        var vehiclesToSync = await _db.Vehicles
+            .Where(v => v.Status == "Assigned" || v.Status == "OnTrip" || v.Status == "Available")
+            .ToListAsync();
+
+        bool changed = false;
+        foreach (var v in vehiclesToSync)
+        {
+            if (activeVehicleIds.Contains(v.Id))
+            {
+                if (v.Status == "Available")
+                {
+                    v.Status = "Assigned";
+                    changed = true;
+                }
+            }
+            else if (v.Status == "Assigned" || v.Status == "OnTrip")
+            {
+                v.Status = "Available";
+                changed = true;
+            }
+        }
+
+        var driversToSync = await _db.Drivers
+            .Where(d => d.Status == "Assigned" || d.Status == "Available")
+            .ToListAsync();
+
+        foreach (var d in driversToSync)
+        {
+            if (activeDriverIds.Contains(d.Id))
+            {
+                if (d.Status == "Available")
+                {
+                    d.Status = "Assigned";
+                    changed = true;
+                }
+            }
+            else if (d.Status == "Assigned")
+            {
+                d.Status = "Available";
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            await _db.SaveChangesAsync();
+        }
+    }
+
     // VEHICLES
     [HttpGet("vehicles")]
     public async Task<IActionResult> GetVehicles()
     {
-        var activeVehicleIds = await _db.ShipmentAssignments
-            .AsNoTracking()
-            .Where(a => a.Status == "Active")
-            .Select(a => a.VehicleId)
-            .ToListAsync();
-        var activeSet = activeVehicleIds.ToHashSet();
+        await ReconcileFleetAvailabilityAsync();
 
         var vehicles = await _db.Vehicles
             .AsNoTracking()
             .OrderBy(x => x.RegistrationNumber)
             .ToListAsync();
-
-        foreach (var v in vehicles)
-        {
-            if (v.Status == "Available" && activeSet.Contains(v.Id))
-            {
-                v.Status = "Assigned";
-            }
-        }
 
         return Ok(vehicles);
     }
@@ -147,25 +224,12 @@ public class FleetController : ControllerBase
     [HttpGet("drivers")]
     public async Task<IActionResult> GetDrivers()
     {
-        var activeDriverIds = await _db.ShipmentAssignments
-            .AsNoTracking()
-            .Where(a => a.Status == "Active")
-            .Select(a => a.DriverId)
-            .ToListAsync();
-        var activeSet = activeDriverIds.ToHashSet();
+        await ReconcileFleetAvailabilityAsync();
 
         var drivers = await _db.Drivers
             .AsNoTracking()
             .OrderBy(x => x.FullName)
             .ToListAsync();
-
-        foreach (var d in drivers)
-        {
-            if (d.Status == "Available" && activeSet.Contains(d.Id))
-            {
-                d.Status = "Assigned";
-            }
-        }
 
         return Ok(drivers);
     }
@@ -228,6 +292,8 @@ public class FleetController : ControllerBase
     [HttpGet("assignments")]
     public async Task<IActionResult> GetAssignments()
     {
+        await ReconcileFleetAvailabilityAsync();
+
         var assignments = await _db.ShipmentAssignments
             .AsNoTracking()
             .Include(x => x.Shipment)
@@ -274,12 +340,14 @@ public class FleetController : ControllerBase
                 x.AssignedAtUtc,
                 x.Status,
                 isConsolidated = false,
+                isParentActive = x.Status == "Active",
                 isInTransit = inTransitAssignmentIds.Contains(x.Id)
             });
         }
 
         foreach (var c in consolidations)
         {
+            bool parentActive = c.PrimaryShipmentAssignment.Status == "Active";
             rows.Add(new
             {
                 id = $"cons-{c.Id}",
@@ -290,9 +358,12 @@ public class FleetController : ControllerBase
                 driver = c.PrimaryShipmentAssignment.Driver.FullName,
                 vehicle = c.PrimaryShipmentAssignment.Vehicle.RegistrationNumber,
                 assignedAtUtc = c.ConsolidatedAtUtc,
-                status = $"Consolidated ({c.PrimaryShipmentAssignment.Shipment.TrackingNumber})",
+                status = parentActive
+                    ? $"Consolidated ({c.PrimaryShipmentAssignment.Shipment.TrackingNumber})"
+                    : $"Completed · Consolidated ({c.PrimaryShipmentAssignment.Shipment.TrackingNumber})",
                 isConsolidated = true,
-                isInTransit = inTransitAssignmentIds.Contains(c.PrimaryShipmentAssignmentId)
+                isParentActive = parentActive,
+                isInTransit = parentActive && inTransitAssignmentIds.Contains(c.PrimaryShipmentAssignmentId)
             });
         }
 
@@ -303,6 +374,8 @@ public class FleetController : ControllerBase
     public async Task<IActionResult> CreateAssignment(
         [FromBody] CreateAssignmentRequest request)
     {
+        await ReconcileFleetAvailabilityAsync();
+
         await using var transaction =
             await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
 

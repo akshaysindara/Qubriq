@@ -43,7 +43,6 @@ public sealed class ComplianceController : ControllerBase
         return Math.Max(24, days * 24);
     }
 
-    // GET: api/compliance/eway-bills
     [HttpGet("eway-bills")]
     public async Task<IActionResult> GetEwayBills()
     {
@@ -241,7 +240,6 @@ public sealed class ComplianceController : ControllerBase
         return Ok(records);
     }
 
-    // POST: api/compliance/eway-bills/generate
     [HttpPost("eway-bills/generate")]
     public async Task<IActionResult> GenerateOrUpdateEwayBill([FromBody] GenerateEwayBillRequest request)
     {
@@ -257,6 +255,14 @@ public sealed class ComplianceController : ControllerBase
         var shipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == request.ShipmentId);
         if (shipment == null)
             return NotFound(new { message = "Shipment not found." });
+
+        if (shipment.Status != "Confirmed" && shipment.Status != "Assigned")
+        {
+            return Conflict(new
+            {
+                message = $"Cannot generate or modify E-Way Bill for {shipment.TrackingNumber} because its status is {shipment.Status}. Only Confirmed or Assigned pre-dispatch shipments are eligible."
+            });
+        }
 
         var ewayNumber = string.IsNullOrWhiteSpace(request.EwayBillNumber)
             ? Generate12DigitEwayBillNumber()
@@ -290,13 +296,15 @@ public sealed class ComplianceController : ControllerBase
         });
     }
 
-    // POST: api/compliance/eway-bills/{shipmentId:long}/extend
     [HttpPost("eway-bills/{shipmentId:long}/extend")]
     public async Task<IActionResult> ExtendValidity(long shipmentId, [FromBody] ExtendEwayBillRequest request)
     {
         var shipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == shipmentId);
         if (shipment == null)
             return NotFound(new { message = "Shipment not found." });
+
+        if (shipment.Status != "InTransit")
+            return Conflict(new { message = "Validity extension is only allowed for shipments currently InTransit." });
 
         var hasGenerated = await _db.AuditLogs.AnyAsync(al =>
             al.EntityType == "EWayBill" &&

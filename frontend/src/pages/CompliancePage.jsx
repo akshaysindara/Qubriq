@@ -51,9 +51,19 @@ export default function CompliancePage() {
         load();
     }, [load]);
 
+    const eligibleForGeneration = useMemo(
+        () =>
+            records.filter(
+                (r) =>
+                    r.shipmentStatus === "Confirmed" ||
+                    r.shipmentStatus === "Assigned"
+            ),
+        [records]
+    );
+
     const metrics = useMemo(() => {
         const active = records.filter((r) => r.complianceStatus === "Active & Compliant").length;
-        const ungenerated = records.filter((r) => !r.isGenerated).length;
+        const ungenerated = eligibleForGeneration.filter((r) => !r.isGenerated).length;
         const expiring = records.filter(
             (r) => r.complianceStatus === "Expiring Soon" || r.complianceStatus === "Expired"
         ).length;
@@ -62,7 +72,7 @@ export default function CompliancePage() {
             0
         );
         return { active, ungenerated, expiring, totalValue };
-    }, [records]);
+    }, [records, eligibleForGeneration]);
 
     const filteredRecords = useMemo(() => {
         const q = search.trim().toLowerCase();
@@ -75,7 +85,8 @@ export default function CompliancePage() {
 
             if (!matchesSearch) return false;
             if (filter === "All") return true;
-            if (filter === "NotGenerated") return !r.isGenerated;
+            if (filter === "NotGenerated")
+                return !r.isGenerated && (r.shipmentStatus === "Confirmed" || r.shipmentStatus === "Assigned");
             if (filter === "Active") return r.complianceStatus === "Active & Compliant";
             if (filter === "PendingPartB") return r.complianceStatus === "Pending Part-B Vehicle";
             if (filter === "Expiring")
@@ -87,7 +98,7 @@ export default function CompliancePage() {
 
     function handleSelectShipment(idValue) {
         setSelectedShipmentId(idValue);
-        const existing = records.find((r) => String(r.shipmentId) === String(idValue));
+        const existing = eligibleForGeneration.find((r) => String(r.shipmentId) === String(idValue));
         if (existing?.isGenerated) {
             setEwayBillNumber(existing.ewayBillNumber || "");
             setHsnCode(existing.hsnCode || "");
@@ -167,8 +178,8 @@ export default function CompliancePage() {
                 <div>
                     <h1>Compliance & E-Way Bill</h1>
                     <p>
-                        Manage GST E-Way Bill Part-A/Part-B vehicle mapping, 200 km/day validity
-                        tracking, and transit extensions in MySQL.
+                        Generate mandatory GST E-Way Bills (Part-A & Part-B) prior to route dispatch,
+                        and monitor 200 km/day transit validity in MySQL.
                     </p>
                 </div>
                 <div className="page-actions">
@@ -209,17 +220,17 @@ export default function CompliancePage() {
                     <div style={{ fontSize: "26px", fontWeight: 700, color: "#15803d", marginTop: "6px" }}>
                         {metrics.active}
                     </div>
-                    <small style={{ color: "#64748b" }}>Part-A & Part-B vehicle verified</small>
+                    <small style={{ color: "#64748b" }}>Cleared for route dispatch</small>
                 </div>
 
                 <div className="dashboard-card" style={{ padding: "18px" }}>
                     <span style={{ fontSize: "12px", color: "#64748b", fontWeight: 600 }}>
-                        AWAITING E-WAY BILL
+                        PENDING PRE-DISPATCH EWB
                     </span>
-                    <div style={{ fontSize: "26px", fontWeight: 700, color: "#475569", marginTop: "6px" }}>
+                    <div style={{ fontSize: "26px", fontWeight: 700, color: "#b45309", marginTop: "6px" }}>
                         {metrics.ungenerated}
                     </div>
-                    <small style={{ color: "#64748b" }}>Shipments without EWB record</small>
+                    <small style={{ color: "#64748b" }}>Confirmed / Assigned awaiting EWB</small>
                 </div>
 
                 <div className="dashboard-card" style={{ padding: "18px" }}>
@@ -245,9 +256,9 @@ export default function CompliancePage() {
 
             <div className="dashboard-card" style={{ padding: "20px", marginBottom: "20px" }}>
                 <div style={{ marginBottom: "14px" }}>
-                    <h2 style={{ margin: 0, fontSize: "16px" }}>Generate / Update E-Way Bill</h2>
+                    <h2 style={{ margin: 0, fontSize: "16px" }}>Generate / Update Pre-Dispatch E-Way Bill</h2>
                     <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-                        Enter the actual HSN code, invoice value, and optional 12-digit EWB number to bind Part-A & Part-B in MySQL.
+                        Only pre-dispatch shipments (Confirmed or Assigned) are eligible. In-transit and delivered shipments are locked.
                     </p>
                 </div>
 
@@ -261,17 +272,21 @@ export default function CompliancePage() {
                     }}
                 >
                     <label style={{ display: "flex", flexDirection: "column", gap: "6px", fontSize: "13px", fontWeight: 600 }}>
-                        Shipment / Booking
+                        Pre-Dispatch Shipment
                         <select
                             required
                             value={selectedShipmentId}
                             onChange={(e) => handleSelectShipment(e.target.value)}
                             style={{ padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
                         >
-                            <option value="">Select shipment...</option>
-                            {records.map((r) => (
+                            <option value="">
+                                {eligibleForGeneration.length
+                                    ? "Select Confirmed / Assigned shipment..."
+                                    : "No pre-dispatch shipments available"}
+                            </option>
+                            {eligibleForGeneration.map((r) => (
                                 <option key={r.shipmentId} value={r.shipmentId}>
-                                    {r.trackingNumber} — {r.origin} → {r.destination}
+                                    {r.trackingNumber} [{r.shipmentStatus}] — {r.origin} → {r.destination}
                                     {r.vehicleNumber ? ` (${r.vehicleNumber})` : ""}
                                 </option>
                             ))}
@@ -357,7 +372,7 @@ export default function CompliancePage() {
                     <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
                         {[
                             { id: "All", label: `All (${records.length})` },
-                            { id: "NotGenerated", label: "Not Generated" },
+                            { id: "NotGenerated", label: "Pending Pre-Dispatch" },
                             { id: "Active", label: "Active & Compliant" },
                             { id: "PendingPartB", label: "Pending Part-B" },
                             { id: "Expiring", label: "Expiring / Expired" },
@@ -394,106 +409,113 @@ export default function CompliancePage() {
                                 </tr>
                             </thead>
                             <tbody>
-                                {filteredRecords.map((r) => (
-                                    <tr key={r.shipmentId}>
-                                        <td>
-                                            {r.isGenerated ? (
-                                                <>
-                                                    <strong style={{ fontFamily: "monospace", fontSize: "13px" }}>
-                                                        {r.ewayBillNumber}
-                                                    </strong>
-                                                    <div style={{ fontSize: "11px", color: "#64748b" }}>
-                                                        {r.partBStatus}
-                                                        {r.extensionCount > 0 ? ` · +${r.extensionCount * 24}h ext` : ""}
-                                                    </div>
-                                                </>
-                                            ) : (
-                                                <span style={{ color: "#64748b", fontSize: "12px" }}>—</span>
-                                            )}
-                                        </td>
-                                        <td>
-                                            <strong>{r.trackingNumber}</strong>
-                                            <div style={{ fontSize: "12px", color: "#475569" }}>
-                                                {r.origin} → {r.destination}
-                                            </div>
-                                        </td>
-                                        <td>
-                                            {r.vehicleNumber ? (
-                                                <>
-                                                    <strong>{r.vehicleNumber}</strong>
-                                                    <div style={{ fontSize: "12px", color: "#64748b" }}>
-                                                        {r.driverName}
-                                                        {r.routeCode ? ` · ${r.routeCode}` : ""}
-                                                    </div>
-                                                </>
-                                            ) : (
-                                                <span style={{ color: "#64748b", fontSize: "12px" }}>
-                                                    Unassigned
+                                {filteredRecords.map((r) => {
+                                    const isPreDispatch =
+                                        r.shipmentStatus === "Confirmed" ||
+                                        r.shipmentStatus === "Assigned";
+                                    return (
+                                        <tr key={r.shipmentId}>
+                                            <td>
+                                                {r.isGenerated ? (
+                                                    <>
+                                                        <strong style={{ fontFamily: "monospace", fontSize: "13px" }}>
+                                                            {r.ewayBillNumber}
+                                                        </strong>
+                                                        <div style={{ fontSize: "11px", color: "#64748b" }}>
+                                                            {r.partBStatus}
+                                                            {r.extensionCount > 0 ? ` · +${r.extensionCount * 24}h ext` : ""}
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <span style={{ color: "#64748b", fontSize: "12px" }}>—</span>
+                                                )}
+                                            </td>
+                                            <td>
+                                                <strong>{r.trackingNumber}</strong>
+                                                <div style={{ fontSize: "12px", color: "#475569" }}>
+                                                    {r.origin} → {r.destination} · <em>{r.shipmentStatus}</em>
+                                                </div>
+                                            </td>
+                                            <td>
+                                                {r.vehicleNumber ? (
+                                                    <>
+                                                        <strong>{r.vehicleNumber}</strong>
+                                                        <div style={{ fontSize: "12px", color: "#64748b" }}>
+                                                            {r.driverName}
+                                                            {r.routeCode ? ` · ${r.routeCode}` : ""}
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <span style={{ color: "#64748b", fontSize: "12px" }}>
+                                                        Unassigned
+                                                    </span>
+                                                )}
+                                            </td>
+                                            <td>
+                                                {r.isGenerated ? (
+                                                    <>
+                                                        <strong>HSN {r.hsnCode}</strong>
+                                                        <div style={{ fontSize: "12px", color: "#475569" }}>
+                                                            {formatCurrency(r.invoiceValueInr)}
+                                                        </div>
+                                                    </>
+                                                ) : (
+                                                    <span style={{ color: "#64748b", fontSize: "12px" }}>—</span>
+                                                )}
+                                            </td>
+                                            <td>
+                                                {r.isGenerated ? (
+                                                    <>
+                                                        <div>{formatDateTime(r.validUntilUtc)}</div>
+                                                        <small style={{ color: r.remainingHours <= 8 ? "#b91c1c" : "#64748b" }}>
+                                                            {r.remainingHours > 0
+                                                                ? `${r.remainingHours} hrs remaining (${r.totalValidHours}h)`
+                                                                : "Expired"}
+                                                        </small>
+                                                    </>
+                                                ) : (
+                                                    <span style={{ color: "#64748b", fontSize: "12px" }}>—</span>
+                                                )}
+                                            </td>
+                                            <td>
+                                                <span
+                                                    style={{
+                                                        ...badgeStyle(r.complianceStatus),
+                                                        padding: "4px 10px",
+                                                        borderRadius: "999px",
+                                                        fontSize: "12px",
+                                                        fontWeight: 600,
+                                                        display: "inline-block"
+                                                    }}
+                                                >
+                                                    {r.complianceStatus}
                                                 </span>
-                                            )}
-                                        </td>
-                                        <td>
-                                            {r.isGenerated ? (
-                                                <>
-                                                    <strong>HSN {r.hsnCode}</strong>
-                                                    <div style={{ fontSize: "12px", color: "#475569" }}>
-                                                        {formatCurrency(r.invoiceValueInr)}
-                                                    </div>
-                                                </>
-                                            ) : (
-                                                <span style={{ color: "#64748b", fontSize: "12px" }}>—</span>
-                                            )}
-                                        </td>
-                                        <td>
-                                            {r.isGenerated ? (
-                                                <>
-                                                    <div>{formatDateTime(r.validUntilUtc)}</div>
-                                                    <small style={{ color: r.remainingHours <= 8 ? "#b91c1c" : "#64748b" }}>
-                                                        {r.remainingHours > 0
-                                                            ? `${r.remainingHours} hrs remaining (${r.totalValidHours}h)`
-                                                            : "Expired"}
-                                                    </small>
-                                                </>
-                                            ) : (
-                                                <span style={{ color: "#64748b", fontSize: "12px" }}>—</span>
-                                            )}
-                                        </td>
-                                        <td>
-                                            <span
-                                                style={{
-                                                    ...badgeStyle(r.complianceStatus),
-                                                    padding: "4px 10px",
-                                                    borderRadius: "999px",
-                                                    fontSize: "12px",
-                                                    fontWeight: 600,
-                                                    display: "inline-block"
-                                                }}
-                                            >
-                                                {r.complianceStatus}
-                                            </span>
-                                        </td>
-                                        <td>
-                                            {r.isGenerated && r.shipmentStatus !== "Delivered" ? (
-                                                <button
-                                                    type="button"
-                                                    className="button-secondary"
-                                                    disabled={submitting}
-                                                    onClick={() => handleExtend(r)}
-                                                >
-                                                    +24h Extend
-                                                </button>
-                                            ) : (
-                                                <button
-                                                    type="button"
-                                                    className="button-secondary"
-                                                    onClick={() => handleSelectShipment(String(r.shipmentId))}
-                                                >
-                                                    {r.isGenerated ? "View" : "Generate"}
-                                                </button>
-                                            )}
-                                        </td>
-                                    </tr>
-                                ))}
+                                            </td>
+                                            <td>
+                                                {r.isGenerated && r.shipmentStatus === "InTransit" ? (
+                                                    <button
+                                                        type="button"
+                                                        className="button-secondary"
+                                                        disabled={submitting}
+                                                        onClick={() => handleExtend(r)}
+                                                    >
+                                                        +24h Extend
+                                                    </button>
+                                                ) : isPreDispatch ? (
+                                                    <button
+                                                        type="button"
+                                                        className="button-secondary"
+                                                        onClick={() => handleSelectShipment(String(r.shipmentId))}
+                                                    >
+                                                        {r.isGenerated ? "Update" : "Generate"}
+                                                    </button>
+                                                ) : (
+                                                    <span style={{ fontSize: "12px", color: "#94a3b8" }}>Locked</span>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                                 {!filteredRecords.length && (
                                     <tr>
                                         <td colSpan="7" style={{ textAlign: "center", padding: "24px", color: "#64748b" }}>

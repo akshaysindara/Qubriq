@@ -1,5 +1,6 @@
 using System.Data;
 using System.Security.Claims;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -50,6 +51,48 @@ public class RoutesController : ControllerBase
             .OrderBy(c => c.StopSequence)
             .ToListAsync();
 
+        var allOnboardShipmentIds = shipmentIds
+            .Concat(consolidations.Select(c => c.ConsolidatedShipmentId))
+            .Distinct()
+            .ToList();
+
+        var allOnboardIdStrings = allOnboardShipmentIds.Select(id => id.ToString()).ToList();
+
+        var ewayLogs = await _db.AuditLogs
+            .AsNoTracking()
+            .Where(al => al.EntityType == "EWayBill" &&
+                         al.EntityId != null &&
+                         allOnboardIdStrings.Contains(al.EntityId))
+            .OrderByDescending(al => al.CreatedAtUtc)
+            .ToListAsync();
+
+        var ewayByShipmentId = new Dictionary<long, string>();
+        foreach (var group in ewayLogs.GroupBy(l => l.EntityId!))
+        {
+            if (!long.TryParse(group.Key, out var sid)) continue;
+            if (group.Any(l => l.Action == "EWAY_CANCELLED")) continue;
+
+            var latestGen = group.FirstOrDefault(l => l.Action == "EWAY_GENERATED");
+            if (latestGen == null || string.IsNullOrWhiteSpace(latestGen.Details)) continue;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(latestGen.Details);
+                if (doc.RootElement.TryGetProperty("ewayBillNumber", out var numProp))
+                {
+                    var num = numProp.GetString();
+                    if (!string.IsNullOrWhiteSpace(num))
+                    {
+                        ewayByShipmentId[sid] = num;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore malformed JSON log
+            }
+        }
+
         var latestRuns = await _db.OptimizationRuns
             .AsNoTracking()
             .Where(r => shipmentIds.Contains(r.ShipmentId))
@@ -76,6 +119,8 @@ public class RoutesController : ControllerBase
             var savedPlan = routePlans
                 .FirstOrDefault(rp => rp.ShipmentAssignmentId == a.Id);
 
+            ewayByShipmentId.TryGetValue(a.Shipment.Id, out var primaryEwb);
+
             var allBookings = new List<object>
             {
                 new
@@ -86,20 +131,38 @@ public class RoutesController : ControllerBase
                     destination = a.Shipment.Destination,
                     weightKg = a.Shipment.TotalWeightKg ?? 0m,
                     priority = a.Shipment.Priority ?? "Normal",
-                    status = a.Shipment.Status
+                    status = a.Shipment.Status,
+                    hasEwayBill = !string.IsNullOrWhiteSpace(primaryEwb),
+                    ewayBillNumber = primaryEwb
                 }
             };
 
-            allBookings.AddRange(childLinks.Select(c => new
+            allBookings.AddRange(childLinks.Select(c =>
             {
-                shipmentId = c.ConsolidatedShipment.Id,
-                bookingId = c.ConsolidatedShipment.TrackingNumber,
-                origin = c.ConsolidatedShipment.Origin,
-                destination = c.ConsolidatedShipment.Destination,
-                weightKg = c.ConsolidatedShipment.TotalWeightKg ?? 0m,
-                priority = c.ConsolidatedShipment.Priority ?? "Normal",
-                status = c.ConsolidatedShipment.Status
+                ewayByShipmentId.TryGetValue(c.ConsolidatedShipment.Id, out var childEwb);
+                return new
+                {
+                    shipmentId = c.ConsolidatedShipment.Id,
+                    bookingId = c.ConsolidatedShipment.TrackingNumber,
+                    origin = c.ConsolidatedShipment.Origin,
+                    destination = c.ConsolidatedShipment.Destination,
+                    weightKg = c.ConsolidatedShipment.TotalWeightKg ?? 0m,
+                    priority = c.ConsolidatedShipment.Priority ?? "Normal",
+                    status = c.ConsolidatedShipment.Status,
+                    hasEwayBill = !string.IsNullOrWhiteSpace(childEwb),
+                    ewayBillNumber = childEwb
+                };
             }));
+
+            var missingEwbCodes = new List<string>();
+            if (string.IsNullOrWhiteSpace(primaryEwb))
+                missingEwbCodes.Add(a.Shipment.TrackingNumber);
+
+            foreach (var c in childLinks)
+            {
+                if (!ewayByShipmentId.ContainsKey(c.ConsolidatedShipment.Id))
+                    missingEwbCodes.Add(c.ConsolidatedShipment.TrackingNumber);
+            }
 
             return new
             {
@@ -116,6 +179,8 @@ public class RoutesController : ControllerBase
                 capacityKg = a.Vehicle.CapacityKg,
                 driverName = a.Driver.FullName,
                 hasCompletedLoadOptimization = latestRun != null,
+                isComplianceCleared = missingEwbCodes.Count == 0,
+                missingEwayBillBookings = missingEwbCodes,
                 latestLoadRun = latestRun == null ? null : new
                 {
                     latestRun.Id,
@@ -219,6 +284,38 @@ public class RoutesController : ControllerBase
                         ConsolidatedAtUtc = DateTime.UtcNow
                     });
                 }
+            }
+
+            // Mandatory E-Way Bill Compliance Gate before Route Dispatch
+            var onboardIdStrings = allOnboardShipments.Keys.Select(id => id.ToString()).ToList();
+            var complianceLogs = await _db.AuditLogs
+                .AsNoTracking()
+                .Where(al => al.EntityType == "EWayBill" &&
+                             al.EntityId != null &&
+                             onboardIdStrings.Contains(al.EntityId))
+                .ToListAsync();
+
+            var validEwbShipmentIds = new HashSet<string>();
+            foreach (var group in complianceLogs.GroupBy(l => l.EntityId!))
+            {
+                if (!group.Any(l => l.Action == "EWAY_CANCELLED") &&
+                    group.Any(l => l.Action == "EWAY_GENERATED"))
+                {
+                    validEwbShipmentIds.Add(group.Key);
+                }
+            }
+
+            var missingEwayBookings = allOnboardShipments.Values
+                .Where(s => !validEwbShipmentIds.Contains(s.Id.ToString()))
+                .Select(s => s.TrackingNumber)
+                .ToList();
+
+            if (missingEwayBookings.Count > 0)
+            {
+                return Conflict(new
+                {
+                    message = $"E-Way Bill compliance gate failed. Generate Part-A/Part-B E-Way Bill in Compliance before dispatching route for: {string.Join(", ", missingEwayBookings)}."
+                });
             }
 
             var latestRun = await _db.OptimizationRuns

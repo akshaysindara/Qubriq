@@ -154,7 +154,8 @@ function BookingsPage() {
     const [status, setStatus] = useState("All");
     const [loading, setLoading] = useState(true);
     const [customersLoading, setCustomersLoading] = useState(false);
-    const [error, setError] = useState("");
+    const [loadError, setLoadError] = useState("");
+    const [actionError, setActionError] = useState("");
     const [customerError, setCustomerError] = useState("");
     const [showForm, setShowForm] = useState(
         location.pathname.endsWith("/new")
@@ -175,15 +176,18 @@ function BookingsPage() {
 
         async function loadData() {
             setLoading(true);
-            setError("");
+            setLoadError("");
 
             try {
-                const [bookingResult, assignmentResult] = await Promise.all([
+                const [bookingResult, assignmentResult, fleetAssignmentResult] = await Promise.all([
                     bookingService.getAll(search, status),
                     canSelectCustomer
                         ? loadOptimizationService
                               .getAssignedShipments()
                               .catch(() => [])
+                        : Promise.resolve([]),
+                    canSelectCustomer
+                        ? fleetService.getAssignments().catch(() => [])
                         : Promise.resolve([])
                 ]);
 
@@ -194,16 +198,36 @@ function BookingsPage() {
                     const assignmentList = Array.isArray(assignmentResult)
                         ? assignmentResult
                         : [];
+                    const fleetList = Array.isArray(fleetAssignmentResult)
+                        ? fleetAssignmentResult
+                        : [];
+
+                    const inTransitVehicles = new Set(
+                        fleetList
+                            .filter((fa) => fa.isInTransit && fa.vehicle)
+                            .map((fa) => String(fa.vehicle).trim())
+                    );
+
+                    const preDispatchAssignments = assignmentList.filter((a) => {
+                        const st = String(a.shipmentStatus || "").toLowerCase();
+                        return (
+                            st !== "intransit" &&
+                            st !== "in transit" &&
+                            st !== "delivered" &&
+                            st !== "cancelled" &&
+                            !inTransitVehicles.has(String(a.registrationNumber || "").trim())
+                        );
+                    });
 
                     setBookings(bookingList);
-                    setActiveAssignments(assignmentList);
+                    setActiveAssignments(preDispatchAssignments);
 
                     const discoveredHubs = [];
                     bookingList.forEach((b) => {
                         if (b.pickupLocation) discoveredHubs.push(b.pickupLocation);
                         if (b.deliveryLocation) discoveredHubs.push(b.deliveryLocation);
                     });
-                    assignmentList.forEach((a) => {
+                    preDispatchAssignments.forEach((a) => {
                         if (a.origin) discoveredHubs.push(a.origin);
                         if (a.destination) discoveredHubs.push(a.destination);
                     });
@@ -214,7 +238,7 @@ function BookingsPage() {
             } catch (err) {
                 if (!cancelled) {
                     setBookings([]);
-                    setError(err.message || "Unable to load bookings.");
+                    setLoadError(err.message || "Unable to load bookings.");
                 }
             } finally {
                 if (!cancelled) setLoading(false);
@@ -325,7 +349,7 @@ function BookingsPage() {
         );
         if (!confirmed) return;
 
-        setError("");
+        setActionError("");
         setSuccess("");
 
         try {
@@ -333,12 +357,12 @@ function BookingsPage() {
             setSuccess(`${booking.bookingId} updated to ${targetStatus}.`);
             setReloadToken((value) => value + 1);
         } catch (err) {
-            setError(err.message || "Unable to update booking status.");
+            setActionError(err.message || "Unable to update booking status.");
         }
     }
 
     async function sendToVehicleLoadPlan(assignment, booking) {
-        setError("");
+        setActionError("");
         try {
             await fleetService.consolidate({
                 primaryShipmentId: Number(assignment.shipmentId),
@@ -353,10 +377,11 @@ function BookingsPage() {
                 }
             });
         } catch (err) {
-            setError(
+            setActionError(
                 err.message ||
                     `Unable to load ${booking.bookingId} onto ${assignment.registrationNumber}.`
             );
+            setReloadToken((value) => value + 1);
         }
     }
 
@@ -364,6 +389,7 @@ function BookingsPage() {
         setForm(emptyForm);
         setConsolidateTarget("");
         setFormError("");
+        setActionError("");
         setSuccess("");
         navigate(`${bookingBasePath}/new`);
     }
@@ -538,7 +564,10 @@ function BookingsPage() {
                     <button
                         type="button"
                         className="button-secondary"
-                        onClick={() => setReloadToken((v) => v + 1)}
+                        onClick={() => {
+                            setActionError("");
+                            setReloadToken((v) => v + 1);
+                        }}
                         disabled={loading}
                     >
                         Refresh
@@ -561,6 +590,20 @@ function BookingsPage() {
                         className="bk-alert-dismiss"
                         onClick={() => setSuccess("")}
                         aria-label="Dismiss notification"
+                    >
+                        ✕
+                    </button>
+                </div>
+            )}
+
+            {actionError && (
+                <div className="bk-alert bk-alert-error" role="alert">
+                    <span>{actionError}</span>
+                    <button
+                        type="button"
+                        className="bk-alert-dismiss"
+                        onClick={() => setActionError("")}
+                        aria-label="Dismiss error"
                     >
                         ✕
                     </button>
@@ -648,9 +691,9 @@ function BookingsPage() {
                     </div>
                 </div>
 
-                {error && (
+                {loadError && (
                     <div className="bk-alert bk-alert-error" role="alert">
-                        Unable to load bookings: {error}
+                        Unable to load bookings: {loadError}
                     </div>
                 )}
 
@@ -660,7 +703,7 @@ function BookingsPage() {
                     </div>
                 )}
 
-                {!loading && !error && bookings.length === 0 && (
+                {!loading && !loadError && bookings.length === 0 && (
                     <div className="dashboard-empty bk-empty-state">
                         <div className="bk-empty-icon" aria-hidden="true">
                             📦
@@ -681,7 +724,7 @@ function BookingsPage() {
                     </div>
                 )}
 
-                {!loading && !error && bookings.length > 0 && (
+                {!loading && !loadError && bookings.length > 0 && (
                     <div className="activity-table-wrap">
                         <table className="activity-table bk-table">
                             <thead>
@@ -873,7 +916,7 @@ function BookingsPage() {
                     </div>
                 )}
 
-                {!loading && !error && bookings.length > 0 && (
+                {!loading && !loadError && bookings.length > 0 && (
                     <div className="bk-footer">
                         Showing {bookings.length} booking
                         {bookings.length === 1 ? "" : "s"}

@@ -107,8 +107,13 @@ function FleetPage() {
         selectedShipment?.weight ??
         null;
 
-    const activeAssignments = assignments.filter(
-        (item) => !["Delivered", "Cancelled", "Completed"].includes(item.status)
+    // Only treat primary assignments with Status === "Active" as locking a driver/vehicle
+    const activeAssignments = useMemo(
+        () =>
+            assignments.filter(
+                (item) => !item.isConsolidated && String(item.status || "") === "Active"
+            ),
+        [assignments]
     );
 
     const assignedVehicleRegs = useMemo(
@@ -151,19 +156,19 @@ function FleetPage() {
 
     const driverByVehicleReg = useMemo(() => {
         const map = {};
-        assignments.forEach((a) => {
+        activeAssignments.forEach((a) => {
             if (a.vehicle && a.driver) map[a.vehicle] = a.driver;
         });
         return map;
-    }, [assignments]);
+    }, [activeAssignments]);
 
     const lockedVehicleRegs = useMemo(() => {
         const set = new Set();
-        assignments.forEach((a) => {
+        activeAssignments.forEach((a) => {
             if (a.isInTransit && a.vehicle) set.add(a.vehicle);
         });
         return set;
-    }, [assignments]);
+    }, [activeAssignments]);
 
     const matchingAssignedVehicles = useMemo(() => {
         if (!selectedShipment) return [];
@@ -1271,9 +1276,13 @@ function FleetPage() {
                                                     <td>
                                                         <span
                                                             className={`fleet-status-pill ${
-                                                                item.isConsolidated
+                                                                item.isConsolidated && item.isParentActive !== false
                                                                     ? "assigned"
-                                                                    : statusClass(item.status)
+                                                                    : statusClass(
+                                                                          item.status?.startsWith("Completed")
+                                                                              ? "Completed"
+                                                                              : item.status
+                                                                      )
                                                             }`}
                                                         >
                                                             {item.status}
