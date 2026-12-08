@@ -1,4 +1,5 @@
 ﻿const TOKEN_KEY = "qubriq_access_token";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, "");
 
 export function getAccessToken() {
     return sessionStorage.getItem(TOKEN_KEY);
@@ -27,7 +28,7 @@ export async function apiRequest(url, options = {}) {
         headers.Authorization = `Bearer ${token}`;
     }
 
-    const response = await fetch(url, {
+    const response = await fetch(`${API_BASE_URL}${url}`, {
         ...options,
         headers
     });

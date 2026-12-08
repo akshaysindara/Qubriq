@@ -66,6 +66,62 @@ public sealed class LoadOptimizationController : ControllerBase
         return await Allowed() ? null : Forbid();
     }
 
+    private static List<object> MapShipmentPackages(Shipment shipment, int stopSequence)
+    {
+        if (shipment.Packages != null && shipment.Packages.Count > 0)
+        {
+            return shipment.Packages
+                .OrderBy(p => p.Id)
+                .Select(p => (object)new
+                {
+                    id = p.Id,
+                    shipmentId = shipment.Id,
+                    trackingNumber = shipment.TrackingNumber,
+                    origin = shipment.Origin,
+                    destination = shipment.Destination,
+                    stopSequence,
+                    description = string.IsNullOrWhiteSpace(p.Description)
+                        ? $"{shipment.TrackingNumber} — {shipment.CargoName ?? "Cargo"}"
+                        : $"{shipment.TrackingNumber} — {p.Description}",
+                    packageCode = p.PackageCode ?? shipment.TrackingNumber,
+                    category = p.Category ?? shipment.CargoCategory ?? "General",
+                    quantity = Math.Max(1, p.Quantity),
+                    lengthCm = p.LengthCm,
+                    widthCm = p.WidthCm,
+                    heightCm = p.HeightCm,
+                    weightKg = p.WeightKg,
+                    isFragile = p.IsFragile
+                })
+                .ToList();
+        }
+
+        var qty = Math.Max(1, shipment.PackageCount ?? 1);
+        var totalWt = shipment.TotalWeightKg ?? 1m;
+        var unitWt = Math.Round(totalWt / qty, 2);
+
+        return new List<object>
+        {
+            new
+            {
+                id = -shipment.Id,
+                shipmentId = shipment.Id,
+                trackingNumber = shipment.TrackingNumber,
+                origin = shipment.Origin,
+                destination = shipment.Destination,
+                stopSequence,
+                description = $"{shipment.TrackingNumber} — {shipment.CargoName ?? "Cargo"}",
+                packageCode = shipment.TrackingNumber,
+                category = shipment.CargoCategory ?? "General",
+                quantity = qty,
+                lengthCm = shipment.LengthCm ?? 100m,
+                widthCm = shipment.WidthCm ?? 100m,
+                heightCm = shipment.HeightCm ?? 100m,
+                weightKg = unitWt > 0 ? unitWt : 1m,
+                isFragile = shipment.IsFragile ?? false
+            }
+        };
+    }
+
     // Manual / consolidated optimization endpoint.
     [HttpPost("optimize")]
     public async Task<IActionResult> Optimize(
@@ -272,7 +328,7 @@ public sealed class LoadOptimizationController : ControllerBase
         });
     }
 
-    // Lists shipments that have a currently active vehicle assignment.
+    // Lists shipments that have a currently active vehicle assignment, including all consolidated bookings.
     [HttpGet("assigned-shipments")]
     public async Task<IActionResult> GetAssignedShipments()
     {
@@ -291,41 +347,86 @@ public sealed class LoadOptimizationController : ControllerBase
             .OrderByDescending(x => x.AssignedAtUtc)
             .ToListAsync();
 
-        var result = assignments.Select(x => new
+        var assignmentIds = assignments.Select(a => a.Id).ToList();
+
+        var consolidations = await _db.ShipmentConsolidations
+            .AsNoTracking()
+            .Where(c => assignmentIds.Contains(c.PrimaryShipmentAssignmentId))
+            .Include(c => c.ConsolidatedShipment)
+                .ThenInclude(s => s.Packages)
+            .OrderBy(c => c.StopSequence)
+            .ToListAsync();
+
+        var result = assignments.Select(x =>
         {
-            shipmentId = x.ShipmentId,
-            trackingNumber = x.Shipment.TrackingNumber,
-            origin = x.Shipment.Origin,
-            destination = x.Shipment.Destination,
-            shipmentStatus = x.Shipment.Status,
+            var childLinks = consolidations
+                .Where(c => c.PrimaryShipmentAssignmentId == x.Id)
+                .OrderBy(c => c.StopSequence)
+                .ToList();
 
-            vehicleId = x.VehicleId,
-            registrationNumber = x.Vehicle.RegistrationNumber,
-            vehicleType = x.Vehicle.VehicleType,
-            capacityKg = x.Vehicle.CapacityKg,
-            lengthCm = x.Vehicle.CargoLengthCm,
-            widthCm = x.Vehicle.CargoWidthCm,
-            heightCm = x.Vehicle.CargoHeightCm,
-
-            packages = x.Shipment.Packages.Select(p => new
+            var orderedShipments = new List<(Shipment Shipment, int StopSeq)>
             {
-                id = p.Id,
-                description = p.Description,
-                packageCode = p.PackageCode,
-                category = p.Category,
-                quantity = p.Quantity,
-                lengthCm = p.LengthCm,
-                widthCm = p.WidthCm,
-                heightCm = p.HeightCm,
-                weightKg = p.WeightKg,
-                isFragile = p.IsFragile
-            }).ToList()
+                (x.Shipment, 1)
+            };
+
+            foreach (var child in childLinks)
+            {
+                orderedShipments.Add((child.ConsolidatedShipment, child.StopSequence + 1));
+            }
+
+            // LIFO loading order: final stop loaded deepest first
+            var lifoPackages = orderedShipments
+                .OrderByDescending(entry => entry.StopSeq)
+                .SelectMany(entry => MapShipmentPackages(entry.Shipment, entry.StopSeq))
+                .ToList();
+
+            var consolidatedBookings = orderedShipments
+                .Select(entry => new
+                {
+                    shipmentId = entry.Shipment.Id,
+                    bookingId = entry.Shipment.TrackingNumber,
+                    origin = entry.Shipment.Origin,
+                    destination = entry.Shipment.Destination,
+                    cargoName = entry.Shipment.CargoName,
+                    cargoCategory = entry.Shipment.CargoCategory,
+                    packageCount = entry.Shipment.PackageCount ?? 1,
+                    weightKg = entry.Shipment.TotalWeightKg ?? 0m,
+                    lengthCm = entry.Shipment.LengthCm,
+                    widthCm = entry.Shipment.WidthCm,
+                    heightCm = entry.Shipment.HeightCm,
+                    isFragile = entry.Shipment.IsFragile ?? false,
+                    status = entry.Shipment.Status,
+                    stopSequence = entry.StopSeq,
+                    isPrimary = entry.Shipment.Id == x.ShipmentId
+                })
+                .ToList();
+
+            return new
+            {
+                assignmentId = x.Id,
+                shipmentId = x.ShipmentId,
+                trackingNumber = x.Shipment.TrackingNumber,
+                origin = x.Shipment.Origin,
+                destination = x.Shipment.Destination,
+                shipmentStatus = x.Shipment.Status,
+
+                vehicleId = x.VehicleId,
+                registrationNumber = x.Vehicle.RegistrationNumber,
+                vehicleType = x.Vehicle.VehicleType,
+                capacityKg = x.Vehicle.CapacityKg,
+                lengthCm = x.Vehicle.CargoLengthCm,
+                widthCm = x.Vehicle.CargoWidthCm,
+                heightCm = x.Vehicle.CargoHeightCm,
+
+                consolidatedBookings,
+                packages = lifoPackages
+            };
         }).ToList();
 
         return Ok(result);
     }
 
-    // Runs the optimizer against actual shipment package records.
+    // Runs the optimizer against actual primary + consolidated shipment package records.
     [HttpPost("shipments/{shipmentId:long}/vehicles/{vehicleId:long}/optimize")]
     public async Task<IActionResult> OptimizeShipment(
         long shipmentId,
@@ -340,7 +441,6 @@ public sealed class LoadOptimizationController : ControllerBase
             return Forbid();
 
         var assignment = await _db.ShipmentAssignments
-            .AsNoTracking()
             .Include(x => x.Shipment)
                 .ThenInclude(x => x.Packages)
             .Include(x => x.Vehicle)
@@ -358,7 +458,6 @@ public sealed class LoadOptimizationController : ControllerBase
             });
         }
 
-        var shipment = assignment.Shipment;
         var vehicle = assignment.Vehicle;
 
         if (vehicle.CargoLengthCm is null ||
@@ -375,16 +474,50 @@ public sealed class LoadOptimizationController : ControllerBase
             });
         }
 
-        var packageGroups = shipment.Packages
-            .OrderBy(x => x.Id)
+        var childLinks = await _db.ShipmentConsolidations
+            .Where(c => c.PrimaryShipmentAssignmentId == assignment.Id)
+            .Include(c => c.ConsolidatedShipment)
+                .ThenInclude(s => s.Packages)
+            .OrderByDescending(c => c.StopSequence)
+            .ToListAsync();
+
+        var allShipmentsLifo = childLinks
+            .Select(c => c.ConsolidatedShipment)
+            .Append(assignment.Shipment)
             .ToList();
 
-        if (packageGroups.Count == 0)
+        var packageGroups = new List<ShipmentPackage>();
+        foreach (var shp in allShipmentsLifo)
         {
-            return BadRequest(new
+            if (shp.Packages != null && shp.Packages.Count > 0)
             {
-                message = "This shipment has no registered package records. Add its package groups before running 3D optimization."
-            });
+                packageGroups.AddRange(shp.Packages.OrderBy(p => p.Id));
+            }
+            else
+            {
+                var qty = Math.Max(1, shp.PackageCount ?? 1);
+                var totalWt = shp.TotalWeightKg ?? 1m;
+                var synthetic = new ShipmentPackage
+                {
+                    ShipmentId = shp.Id,
+                    PackageCode = shp.TrackingNumber,
+                    Description = $"{shp.TrackingNumber} — {shp.CargoName ?? "Cargo"}",
+                    Category = shp.CargoCategory,
+                    Quantity = qty,
+                    LengthCm = shp.LengthCm ?? 100m,
+                    WidthCm = shp.WidthCm ?? 100m,
+                    HeightCm = shp.HeightCm ?? 100m,
+                    WeightKg = Math.Max(0.01m, Math.Round(totalWt / qty, 2)),
+                    IsFragile = shp.IsFragile ?? false
+                };
+                _db.ShipmentPackages.Add(synthetic);
+                packageGroups.Add(synthetic);
+            }
+        }
+
+        if (_db.ChangeTracker.HasChanges())
+        {
+            await _db.SaveChangesAsync();
         }
 
         if (packageGroups.Any(x =>

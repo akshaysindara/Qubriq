@@ -1,22 +1,18 @@
 ﻿import { useState } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { getRoleHome } from "../routes/roleHome";
 import "../styles/auth.css";
 
 function LoginPage() {
-    const { login, isAuthenticated, roles } = useAuth();
+    const { login } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
 
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
-    const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
-
-    if (isAuthenticated) {
-        return <Navigate to={getRoleHome(roles)} replace />;
-    }
+    const [loading, setLoading] = useState(false);
 
     async function handleSubmit(event) {
         event.preventDefault();
@@ -24,19 +20,12 @@ function LoginPage() {
         setLoading(true);
 
         try {
-            const result = await login(email.trim(), password);
-            const destination = location.state?.from?.pathname;
-
-            const home = getRoleHome(result.user.roles || []);
-
-            if (home === "/unauthorized") {
-                setError("Your account does not have an assigned Qubriq role.");
-                return;
-            }
-
-            navigate(destination || home, { replace: true });
+            const session = await login(email.trim(), password);
+            const destination =
+                location.state?.from || getRoleHome(session.roles);
+            navigate(destination, { replace: true });
         } catch (err) {
-            setError(err.message || "Login failed. Check your credentials.");
+            setError(err.message || "Unable to sign in.");
         } finally {
             setLoading(false);
         }
@@ -45,24 +34,24 @@ function LoginPage() {
     return (
         <main className="auth-page">
             <section className="auth-card">
-                <Link to="/" className="auth-brand">Qubriq</Link>
+                <Link to="/" className="auth-brand">
+                    Qubriq
+                </Link>
                 <p className="auth-eyebrow">LOGISTICS OPERATING SYSTEM</p>
-
                 <h1>Welcome back</h1>
                 <p className="auth-description">
                     Sign in to access your Qubriq workspace.
                 </p>
 
-                <form onSubmit={handleSubmit} className="auth-form">
+                <form className="auth-form" onSubmit={handleSubmit}>
                     <label>
                         Email address
                         <input
                             type="email"
                             value={email}
-                            onChange={event => setEmail(event.target.value)}
-                            placeholder="Enter your registered email"
-                            autoComplete="username"
-                            maxLength={254}
+                            onChange={(event) => setEmail(event.target.value)}
+                            autoComplete="email"
+                            placeholder="name@company.com"
                             required
                         />
                     </label>
@@ -72,10 +61,9 @@ function LoginPage() {
                         <input
                             type="password"
                             value={password}
-                            onChange={event => setPassword(event.target.value)}
-                            placeholder="Enter your password"
+                            onChange={(event) => setPassword(event.target.value)}
                             autoComplete="current-password"
-                            maxLength={200}
+                            placeholder="Enter your password"
                             required
                         />
                     </label>
@@ -92,10 +80,12 @@ function LoginPage() {
                 </form>
 
                 <p className="auth-footer">
-                    Need an account? <Link to="/signup">Contact your administrator</Link>
+                    Need an account? <Link to="/signup">Sign up</Link>
                 </p>
 
-                <Link to="/" className="auth-back-link">Back to home</Link>
+                <Link to="/" className="auth-back-link">
+                    Back to home
+                </Link>
             </section>
         </main>
     );

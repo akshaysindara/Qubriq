@@ -19,6 +19,7 @@ import CustomerPortalPage from "../pages/CustomerPortalPage";
 import RecipientPortalPage from "../pages/RecipientPortalPage";
 
 import DashboardLayout from "../layouts/DashboardLayout";
+import CustomerLayout from "../pages/CustomerLayout";
 import CommandCenterPage from "../pages/CommandCenterPage";
 import CustomersPage from "../pages/CustomersPage";
 import BookingsPage from "../pages/BookingsPage";
@@ -58,9 +59,11 @@ function AppRoutes() {
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
             <Route element={<ProtectedRoute allowedRoles={["BookingCustomer"]} />}>
-                <Route path="/customer" element={<CustomerPortalPage />} />
-                <Route path="/customer/bookings" element={<BookingsPage />} />
-                <Route path="/customer/bookings/new" element={<BookingsPage />} />
+                <Route path="/customer" element={<CustomerLayout />}>
+                    <Route index element={<CustomerPortalPage />} />
+                    <Route path="bookings" element={<BookingsPage />} />
+                    <Route path="bookings/new" element={<BookingsPage />} />
+                </Route>
             </Route>
 
             <Route element={<ProtectedRoute allowedRoles={["ShipmentRecipient"]} />}>

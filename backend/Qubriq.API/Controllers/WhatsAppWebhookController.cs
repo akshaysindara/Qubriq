@@ -19,17 +19,20 @@ public class WhatsAppWebhookController : ControllerBase
     private readonly WhatsAppCloudService _whatsAppService;
     private readonly IConfiguration _config;
     private readonly ILogger<WhatsAppWebhookController> _logger;
+    private readonly IWebHostEnvironment _environment;
 
     public WhatsAppWebhookController(
         QubriqDbContext db,
         WhatsAppCloudService whatsAppService,
         IConfiguration config,
-        ILogger<WhatsAppWebhookController> logger)
+        ILogger<WhatsAppWebhookController> logger,
+        IWebHostEnvironment environment)
     {
         _db = db;
         _whatsAppService = whatsAppService;
         _config = config;
         _logger = logger;
+        _environment = environment;
     }
 
     // 1. Meta Webhook Verification Handshake
@@ -47,7 +50,7 @@ public class WhatsAppWebhookController : ControllerBase
             return Ok(challenge);
         }
 
-        _logger.LogWarning("WhatsApp webhook verification failed. Received token: {Token}", verifyToken);
+        _logger.LogWarning("WhatsApp webhook verification failed.");
         return Forbid();
     }
 
@@ -226,7 +229,7 @@ public class WhatsAppWebhookController : ControllerBase
     private bool IsValidSignature(string rawBody, string? signatureHeader)
     {
         var appSecret = _config["WhatsApp:AppSecret"];
-        if (string.IsNullOrEmpty(appSecret)) return true; // Bypass only if AppSecret is unset in local dev
+        if (string.IsNullOrEmpty(appSecret)) return _environment.IsDevelopment();
         if (string.IsNullOrEmpty(signatureHeader) || !signatureHeader.StartsWith("sha256=")) return false;
 
         var expectedHex = signatureHeader["sha256=".Length..];

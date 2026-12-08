@@ -157,12 +157,31 @@ builder.Services.AddAuthorization(options =>
 // CORS CONFIGURATION
 // ==========================================
 
+var allowedOrigins = builder.Configuration
+    .GetSection("Cors:AllowedOrigins")
+    .GetChildren()
+    .Select(origin => origin.Value)
+    .Where(origin => !string.IsNullOrWhiteSpace(origin))
+    .Cast<string>()
+    .ToArray();
+
+if (allowedOrigins.Length == 0)
+{
+    if (!builder.Environment.IsDevelopment())
+    {
+        throw new InvalidOperationException(
+            "Cors:AllowedOrigins must be configured outside Development.");
+    }
+
+    allowedOrigins = ["http://127.0.0.1:5173"];
+}
+
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("QubriqFrontend", policy =>
     {
         policy
-            .WithOrigins("http://127.0.0.1:5173")
+            .WithOrigins(allowedOrigins)
             .AllowAnyHeader()
             .AllowAnyMethod();
     });

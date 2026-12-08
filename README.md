@@ -27,6 +27,11 @@ Backend:  http://127.0.0.1:5066
 Health:   http://127.0.0.1:5066/api/health
 OpenAPI:  http://127.0.0.1:5066/openapi/v1.json
 
+## Deployment
+
+See [Deployment Preparation](docs/DEPLOYMENT.md) for production configuration,
+build, migration, and verification steps. Deployment has not been run.
+
 ## Start Frontend
 
 cd frontend

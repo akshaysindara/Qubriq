@@ -55,15 +55,26 @@ export default function CompliancePage() {
         () =>
             records.filter(
                 (r) =>
-                    r.shipmentStatus === "Confirmed" ||
-                    r.shipmentStatus === "Assigned"
+                    !r.isGenerated &&
+                    (r.shipmentStatus === "Confirmed" ||
+                        r.shipmentStatus === "Assigned")
             ),
         [records]
     );
 
+    const dropdownOptions = useMemo(() => {
+        const selectedRecord = records.find(
+            (r) => String(r.shipmentId) === String(selectedShipmentId)
+        );
+        if (selectedRecord && selectedRecord.isGenerated) {
+            return [selectedRecord, ...eligibleForGeneration];
+        }
+        return eligibleForGeneration;
+    }, [records, eligibleForGeneration, selectedShipmentId]);
+
     const metrics = useMemo(() => {
         const active = records.filter((r) => r.complianceStatus === "Active & Compliant").length;
-        const ungenerated = eligibleForGeneration.filter((r) => !r.isGenerated).length;
+        const ungenerated = eligibleForGeneration.length;
         const expiring = records.filter(
             (r) => r.complianceStatus === "Expiring Soon" || r.complianceStatus === "Expired"
         ).length;
@@ -98,7 +109,7 @@ export default function CompliancePage() {
 
     function handleSelectShipment(idValue) {
         setSelectedShipmentId(idValue);
-        const existing = eligibleForGeneration.find((r) => String(r.shipmentId) === String(idValue));
+        const existing = records.find((r) => String(r.shipmentId) === String(idValue));
         if (existing?.isGenerated) {
             setEwayBillNumber(existing.ewayBillNumber || "");
             setHsnCode(existing.hsnCode || "");
@@ -171,6 +182,10 @@ export default function CompliancePage() {
             return { background: "#f1f5f9", color: "#475569", border: "1px solid #cbd5e1" };
         return { background: "#e2e8f0", color: "#334155", border: "1px solid #cbd5e1" };
     };
+
+    const isEditingExisting = Boolean(
+        records.find((r) => String(r.shipmentId) === String(selectedShipmentId))?.isGenerated
+    );
 
     return (
         <section className="module-page">
@@ -255,11 +270,24 @@ export default function CompliancePage() {
             </div>
 
             <div className="dashboard-card" style={{ padding: "20px", marginBottom: "20px" }}>
-                <div style={{ marginBottom: "14px" }}>
-                    <h2 style={{ margin: 0, fontSize: "16px" }}>Generate / Update Pre-Dispatch E-Way Bill</h2>
-                    <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-                        Only pre-dispatch shipments (Confirmed or Assigned) are eligible. In-transit and delivered shipments are locked.
-                    </p>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+                    <div>
+                        <h2 style={{ margin: 0, fontSize: "16px" }}>
+                            {isEditingExisting ? "Update Pre-Dispatch E-Way Bill" : "Generate Pre-Dispatch E-Way Bill"}
+                        </h2>
+                        <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
+                            Only pre-dispatch shipments without an active E-Way Bill are listed for new generation.
+                        </p>
+                    </div>
+                    {isEditingExisting && (
+                        <button
+                            type="button"
+                            className="button-secondary"
+                            onClick={() => handleSelectShipment("")}
+                        >
+                            Cancel Update
+                        </button>
+                    )}
                 </div>
 
                 <form
@@ -280,11 +308,11 @@ export default function CompliancePage() {
                             style={{ padding: "9px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
                         >
                             <option value="">
-                                {eligibleForGeneration.length
+                                {dropdownOptions.length
                                     ? "Select Confirmed / Assigned shipment..."
-                                    : "No pre-dispatch shipments available"}
+                                    : "All pre-dispatch shipments have E-Way Bills"}
                             </option>
-                            {eligibleForGeneration.map((r) => (
+                            {dropdownOptions.map((r) => (
                                 <option key={r.shipmentId} value={r.shipmentId}>
                                     {r.trackingNumber} [{r.shipmentStatus}] — {r.origin} → {r.destination}
                                     {r.vehicleNumber ? ` (${r.vehicleNumber})` : ""}
@@ -341,7 +369,7 @@ export default function CompliancePage() {
                     </label>
 
                     <button type="submit" className="button-primary" disabled={submitting || !selectedShipmentId}>
-                        {submitting ? "Saving..." : "Save E-Way Bill"}
+                        {submitting ? "Saving..." : isEditingExisting ? "Update E-Way Bill" : "Generate E-Way Bill"}
                     </button>
                 </form>
             </div>
