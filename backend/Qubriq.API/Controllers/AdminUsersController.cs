@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -223,5 +223,209 @@ public class AdminUsersController : ControllerBase
             throw;
         }
     }
+
+    [HttpGet]
+    public async Task<IActionResult> ListUsers(
+        [FromQuery] string? role,
+        [FromQuery] string? search,
+        [FromQuery] bool? isActive)
+    {
+        if (!await HasPermission("users.read")) return Forbid();
+
+        var query = _db.Users
+            .AsNoTracking()
+            .Include(u => u.Customer)
+            .Include(u => u.UserRoles)
+                .ThenInclude(ur => ur.Role)
+            .AsQueryable();
+
+        if (isActive.HasValue)
+            query = query.Where(u => u.IsActive == isActive.Value);
+
+        if (!string.IsNullOrWhiteSpace(role) && !role.Equals("All", StringComparison.OrdinalIgnoreCase))
+            query = query.Where(u => u.UserRoles.Any(ur => ur.Role.Name == role));
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            query = query.Where(u =>
+                u.FullName.Contains(term) ||
+                u.Email.Contains(term) ||
+                (u.PhoneNumber != null && u.PhoneNumber.Contains(term)));
+        }
+
+        var users = await query
+            .OrderByDescending(u => u.CreatedAtUtc)
+            .Select(u => new
+            {
+                u.Id,
+                u.FullName,
+                u.Email,
+                u.PhoneNumber,
+                roles = u.UserRoles.Select(ur => ur.Role.Name).ToList(),
+                u.IsActive,
+                u.RequiresAdminApproval,
+                u.MustChangePassword,
+                u.CreatedAtUtc,
+                u.LastLoginAtUtc,
+                organization = u.Customer != null ? u.Customer.CompanyName : null
+            })
+            .ToListAsync();
+
+        return Ok(users);
+    }
+
+    [HttpPatch("{id:long}/status")]
+    public async Task<IActionResult> UpdateUserStatus(long id, [FromBody] AdminUserStatusRequest request)
+    {
+        if (!await HasPermission("users.deactivate") && !await HasPermission("users.update"))
+            return Forbid();
+
+        var adminId = AdminId();
+        var user = await _db.Users
+            .Include(u => u.UserRoles)
+                .ThenInclude(ur => ur.Role)
+            .FirstOrDefaultAsync(u => u.Id == id);
+
+        if (user == null) return NotFound(new { message = "User not found." });
+
+        if (!request.IsActive)
+        {
+            var isAdmin = user.UserRoles.Any(ur => ur.Role.Name == "Admin");
+            if (isAdmin)
+            {
+                var activeAdminCount = await _db.Users
+                    .CountAsync(u => u.IsActive && u.UserRoles.Any(ur => ur.Role.Name == "Admin"));
+                if (activeAdminCount <= 1)
+                    return Conflict(new { message = "Cannot deactivate the last active Admin account." });
+            }
+        }
+
+        user.IsActive = request.IsActive;
+        user.UpdatedAtUtc = DateTime.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            UserId = adminId,
+            Action = request.IsActive ? "USER_ACCOUNT_ACTIVATED" : "USER_ACCOUNT_DEACTIVATED",
+            EntityType = "User",
+            EntityId = user.Id.ToString(),
+            Details = $"IsActive={request.IsActive}",
+            CreatedAtUtc = DateTime.UtcNow
+        });
+
+        await _db.SaveChangesAsync();
+        return Ok(new { user.Id, user.IsActive });
+    }
+
+    [HttpPut("{id:long}")]
+    public async Task<IActionResult> UpdateUser(long id, [FromBody] AdminUpdateUserRequest request)
+    {
+        if (!await HasPermission("users.update")) return Forbid();
+
+        var adminId = AdminId();
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id);
+        if (user == null) return NotFound(new { message = "User not found." });
+
+        var name = request.FullName?.Trim();
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 150)
+            return BadRequest(new { message = "Full name is required (max 150 chars)." });
+
+        user.FullName = name;
+        user.PhoneNumber = request.PhoneNumber?.Trim();
+        user.UpdatedAtUtc = DateTime.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            UserId = adminId,
+            Action = "USER_ACCOUNT_UPDATED",
+            EntityType = "User",
+            EntityId = user.Id.ToString(),
+            Details = "Updated permitted profile fields.",
+            CreatedAtUtc = DateTime.UtcNow
+        });
+
+        await _db.SaveChangesAsync();
+        return Ok(new { user.Id, user.FullName, user.PhoneNumber });
+    }
+
+    [HttpPost("{id:long}/reset-password")]
+    public async Task<IActionResult> ResetPassword(long id, [FromBody] AdminResetPasswordRequest request)
+    {
+        if (!await HasPermission("users.update")) return Forbid();
+
+        if (string.IsNullOrEmpty(request.NewPassword) || request.NewPassword.Length < 12 || request.NewPassword.Length > 128)
+            return BadRequest(new { message = "New password must be 12-128 characters." });
+
+        var adminId = AdminId();
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id);
+        if (user == null) return NotFound(new { message = "User not found." });
+
+        user.PasswordHash = _hasher.HashPassword(user, request.NewPassword);
+        user.MustChangePassword = true;
+        user.UpdatedAtUtc = DateTime.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            UserId = adminId,
+            Action = "USER_PASSWORD_RESET",
+            EntityType = "User",
+            EntityId = user.Id.ToString(),
+            Details = "Admin initiated password reset (MustChangePassword=true).",
+            CreatedAtUtc = DateTime.UtcNow
+        });
+
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Password reset successfully. User must change password on next sign-in." });
+    }
+
+    [HttpGet("{id:long}/activity")]
+    public async Task<IActionResult> GetUserActivity(long id)
+    {
+        if (!await HasPermission("users.read")) return Forbid();
+
+        var user = await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Customer)
+            .FirstOrDefaultAsync(u => u.Id == id);
+
+        if (user == null) return NotFound(new { message = "User not found." });
+
+        var customerShipments = user.Customer != null
+            ? await _db.Shipments
+                .AsNoTracking()
+                .Where(s => s.CustomerId == user.Customer.Id)
+                .OrderByDescending(s => s.CreatedAtUtc)
+                .Take(20)
+                .Select(s => new { s.Id, s.TrackingNumber, s.Origin, s.Destination, s.Status, s.CreatedAtUtc })
+                .ToListAsync()
+            : [];
+
+        var recipientShipments = await _db.ShipmentRecipients
+            .AsNoTracking()
+            .Where(r => r.UserId == user.Id)
+            .OrderByDescending(r => r.CreatedAtUtc)
+            .Take(20)
+            .Select(r => new { r.Shipment.Id, r.Shipment.TrackingNumber, r.Shipment.Origin, r.Shipment.Destination, r.Shipment.Status, r.CreatedAtUtc })
+            .ToListAsync();
+
+        return Ok(new { customerShipments, recipientShipments });
+    }
+}
+
+public sealed class AdminUserStatusRequest
+{
+    public bool IsActive { get; set; }
+}
+
+public sealed class AdminUpdateUserRequest
+{
+    public string FullName { get; set; } = string.Empty;
+    public string? PhoneNumber { get; set; }
+}
+
+public sealed class AdminResetPasswordRequest
+{
+    public string NewPassword { get; set; } = string.Empty;
 }
 

@@ -134,6 +134,76 @@ public class RecipientShipmentsController : ControllerBase
         return Ok(items);
     }
 
+    [HttpGet("track/{trackingNumber}")]
+    public async Task<IActionResult> TrackByNumber(string trackingNumber)
+    {
+        var user = await ActiveRecipient();
+        if (user == null) return Forbid();
+
+        var permission = user.RecipientType == "DeliveryPersonnel"
+            ? "delivery.assigned.read"
+            : user.RecipientType == "FinalRecipient"
+                ? "delivery.incoming.read"
+                : "";
+
+        if (permission == "" || !await HasPermission(user.Id, permission))
+            return Forbid();
+
+        var normalized = trackingNumber?.Trim();
+        if (string.IsNullOrWhiteSpace(normalized))
+            return BadRequest(new { message = "Tracking ID is required." });
+
+        var shipment = await Scoped(user)
+            .AsNoTracking()
+            .Where(x => x.TrackingNumber == normalized)
+            .Select(x => new
+            {
+                x.Id,
+                x.TrackingNumber,
+                x.Origin,
+                x.Destination,
+                x.Status,
+                x.CreatedAtUtc,
+                x.ExpectedDeliveryUtc,
+                x.CargoName,
+                x.CargoCategory,
+                x.PackageCount,
+                x.TotalWeightKg,
+                x.DeliveryTimeWindow,
+                trackingEvents = x.TrackingEvents
+                    .OrderByDescending(e => e.EventTimestampUtc)
+                    .Select(e => new { e.Id, e.Status, e.Location, e.Description, e.EventTimestampUtc }),
+                deliveryProofs = _db.DeliveryProofs
+                    .Where(p => p.ShipmentId == x.Id)
+                    .OrderByDescending(p => p.SubmittedAtUtc)
+                    .Select(p => new { p.Id, p.ProofType, p.FileReference, p.Remarks, p.SubmittedAtUtc })
+            })
+            .FirstOrDefaultAsync();
+
+        if (shipment == null)
+            return NotFound(new { message = "Shipment not found or not accessible to your account." });
+
+        var latestTelemetry = await _db.VehicleTelemetryLogs
+            .AsNoTracking()
+            .Where(t => t.RoutePlan.ShipmentAssignment.ShipmentId == shipment.Id)
+            .OrderByDescending(t => t.RecordedAtUtc)
+            .Select(t => new
+            {
+                t.Latitude,
+                t.Longitude,
+                t.SpeedKmh,
+                t.CorridorStatus,
+                t.RecordedAtUtc
+            })
+            .FirstOrDefaultAsync();
+
+        return Ok(new
+        {
+            shipment,
+            liveGps = latestTelemetry
+        });
+    }
+
     [HttpGet("{id:long}")]
     public async Task<IActionResult> GetOne(long id)
     {

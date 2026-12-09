@@ -1,4 +1,4 @@
-﻿import { apiRequest, setAccessToken } from "./apiClient";
+import { apiRequest, setAccessToken } from "./apiClient";
 
 export const authService = {
     async login(email, password) {
@@ -32,5 +32,12 @@ export const authService = {
         setAccessToken(null);
         sessionStorage.removeItem("qubriq_user");
         sessionStorage.removeItem("qubriq_expires_at");
+    },
+
+    changePassword(currentPassword, newPassword) {
+        return apiRequest("/api/auth/change-password", {
+            method: "POST",
+            body: JSON.stringify({ currentPassword, newPassword })
+        });
     }
 };

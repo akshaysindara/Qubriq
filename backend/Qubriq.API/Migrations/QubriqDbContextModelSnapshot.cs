@@ -106,6 +106,101 @@ namespace Qubriq.API.Migrations
                     b.ToTable("AuditLogs", (string)null);
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.ComplianceRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("ComplianceStatus")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("varchar(60)");
+
+                    b.Property<string>("ConsigneeAddress")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
+                    b.Property<string>("ConsigneeName")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<string>("ConsignorAddress")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
+                    b.Property<string>("ConsignorName")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Destination")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("varchar(250)");
+
+                    b.Property<decimal?>("DistanceKm")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)");
+
+                    b.Property<DateTime?>("DocumentDateUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("DocumentNumber")
+                        .HasMaxLength(60)
+                        .HasColumnType("varchar(60)");
+
+                    b.Property<string>("EwayBillNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.Property<DateTime?>("GeneratedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<bool>("IsEwayBillRegistered")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(250)
+                        .HasColumnType("varchar(250)");
+
+                    b.Property<long>("ShipmentId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("SupportingDocumentName")
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.Property<string>("TrackingNumber")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("varchar(60)");
+
+                    b.Property<string>("TransporterId")
+                        .HasMaxLength(60)
+                        .HasColumnType("varchar(60)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime?>("ValidUntilUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("VehicleNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShipmentId")
+                        .IsUnique();
+
+                    b.ToTable("ComplianceRecords", (string)null);
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.Customer", b =>
                 {
                     b.Property<long>("Id")
@@ -187,6 +282,39 @@ namespace Qubriq.API.Migrations
                     b.ToTable("DeliveryProofs", (string)null);
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.DisruptionNotificationLog", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("DisruptionKey")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<long>("HubId")
+                        .HasColumnType("bigint");
+
+                    b.Property<bool>("IsSimulated")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<DateTime>("SentAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<long>("ShipmentId")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("HubId");
+
+                    b.HasIndex("ShipmentId", "HubId", "DisruptionKey")
+                        .IsUnique();
+
+                    b.ToTable("DisruptionNotificationLogs", (string)null);
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.Driver", b =>
                 {
                     b.Property<long>("Id")
@@ -198,10 +326,18 @@ namespace Qubriq.API.Migrations
                         .HasMaxLength(150)
                         .HasColumnType("varchar(150)");
 
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("tinyint(1)");
+
                     b.Property<string>("LicenseNumber")
                         .IsRequired()
                         .HasMaxLength(60)
                         .HasColumnType("varchar(60)");
+
+                    b.Property<string>("LicenseType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
 
                     b.Property<string>("Phone")
                         .HasMaxLength(30)
@@ -299,6 +435,92 @@ namespace Qubriq.API.Migrations
                     b.ToTable("HistoricalLaneRecords", (string)null);
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.HubConnection", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal>("DistanceKm")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)");
+
+                    b.Property<string>("EdgeCode")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
+
+                    b.Property<long>("FromHubId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Highway")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.Property<long>("ToHubId")
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal>("TransitHours")
+                        .HasPrecision(6, 2)
+                        .HasColumnType("decimal(6,2)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EdgeCode")
+                        .IsUnique();
+
+                    b.HasIndex("FromHubId");
+
+                    b.HasIndex("ToHubId");
+
+                    b.ToTable("HubConnections", (string)null);
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.Invoice", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal>("AmountInr")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)");
+
+                    b.Property<long>("CustomerId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("InvoiceNumber")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("varchar(60)");
+
+                    b.Property<DateTime>("IssuedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<DateTime?>("PaidAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<long>("ShipmentId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CustomerId");
+
+                    b.HasIndex("InvoiceNumber")
+                        .IsUnique();
+
+                    b.HasIndex("ShipmentId");
+
+                    b.ToTable("Invoices", (string)null);
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.LoadingPlanApproval", b =>
                 {
                     b.Property<long>("Id")
@@ -332,6 +554,62 @@ namespace Qubriq.API.Migrations
                     b.HasIndex("ReviewedByUserId");
 
                     b.ToTable("LoadingPlanApprovals", (string)null);
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.LogisticsHub", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("CapacityUnits")
+                        .HasColumnType("int");
+
+                    b.Property<string>("City")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<int>("CurrentLoadUnits")
+                        .HasColumnType("int");
+
+                    b.Property<decimal>("Latitude")
+                        .HasPrecision(10, 7)
+                        .HasColumnType("decimal(10,7)");
+
+                    b.Property<decimal>("Longitude")
+                        .HasPrecision(10, 7)
+                        .HasColumnType("decimal(10,7)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("varchar(120)");
+
+                    b.Property<string>("Region")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.ToTable("LogisticsHubs", (string)null);
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.OptimizationRun", b =>
@@ -496,6 +774,39 @@ namespace Qubriq.API.Migrations
                         .IsUnique();
 
                     b.ToTable("PackagePlacements", (string)null);
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.Payment", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal>("AmountInr")
+                        .HasPrecision(14, 2)
+                        .HasColumnType("decimal(14,2)");
+
+                    b.Property<long>("InvoiceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("PaidAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("PaymentMethod")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.Property<string>("TransactionReference")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InvoiceId");
+
+                    b.ToTable("Payments", (string)null);
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.Permission", b =>
@@ -1079,6 +1390,18 @@ namespace Qubriq.API.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<int>("PackageCount")
+                        .HasColumnType("int");
+
+                    b.Property<string>("RecipientEmail")
+                        .HasColumnType("longtext");
+
+                    b.Property<string>("RecipientName")
+                        .HasColumnType("longtext");
+
+                    b.Property<string>("RecipientPhone")
+                        .HasColumnType("longtext");
+
                     b.Property<long>("ShipmentId")
                         .HasColumnType("bigint");
 
@@ -1149,6 +1472,64 @@ namespace Qubriq.API.Migrations
                     b.ToTable("ShipmentTrackingEvents", (string)null);
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.SmsOutboxMessage", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("ErrorMessage")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
+                    b.Property<bool>("IsSimulated")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("MessageBody")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("varchar(1000)");
+
+                    b.Property<DateTime?>("ProcessedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("ProviderName")
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.Property<string>("Purpose")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("RecipientPhone")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
+
+                    b.Property<string>("RelatedEntityId")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("RelatedEntityType")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status", "CreatedAtUtc");
+
+                    b.ToTable("SmsOutboxMessages", (string)null);
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.User", b =>
                 {
                     b.Property<long>("Id")
@@ -1177,9 +1558,16 @@ namespace Qubriq.API.Migrations
                     b.Property<DateTime?>("LastLoginAtUtc")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<bool>("MustChangePassword")
+                        .HasColumnType("tinyint(1)");
+
                     b.Property<string>("PasswordHash")
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
+
+                    b.Property<string>("PhoneNumber")
+                        .HasMaxLength(30)
+                        .HasColumnType("varchar(30)");
 
                     b.Property<string>("RecipientType")
                         .HasMaxLength(30)
@@ -1238,6 +1626,9 @@ namespace Qubriq.API.Migrations
                         .HasPrecision(12, 2)
                         .HasColumnType("decimal(12,2)");
 
+                    b.Property<long?>("PrimaryDriverId")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("RegistrationNumber")
                         .IsRequired()
                         .HasMaxLength(30)
@@ -1248,6 +1639,12 @@ namespace Qubriq.API.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("varchar(40)");
 
+                    b.Property<DateTime?>("UpdatedAtUtc")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<long?>("VehicleCategoryId")
+                        .HasColumnType("bigint");
+
                     b.Property<string>("VehicleType")
                         .IsRequired()
                         .HasMaxLength(80)
@@ -1255,10 +1652,55 @@ namespace Qubriq.API.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("PrimaryDriverId")
+                        .IsUnique();
+
                     b.HasIndex("RegistrationNumber")
                         .IsUnique();
 
+                    b.HasIndex("VehicleCategoryId");
+
                     b.ToTable("Vehicles", (string)null);
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.VehicleCategory", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    b.Property<decimal>("DefaultCapacityKg")
+                        .HasPrecision(12, 2)
+                        .HasColumnType("decimal(12,2)");
+
+                    b.Property<decimal>("DefaultHeightCm")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)");
+
+                    b.Property<decimal>("DefaultLengthCm")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)");
+
+                    b.Property<decimal>("DefaultWidthCm")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("decimal(10,2)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<string>("RequiredLicenseType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("varchar(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("VehicleCategories", (string)null);
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.VehicleTelemetryLog", b =>
@@ -1494,6 +1936,17 @@ namespace Qubriq.API.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.ComplianceRecord", b =>
+                {
+                    b.HasOne("Qubriq.API.Models.Shipment", "Shipment")
+                        .WithMany()
+                        .HasForeignKey("ShipmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Shipment");
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.Customer", b =>
                 {
                     b.HasOne("Qubriq.API.Models.User", "User")
@@ -1523,6 +1976,25 @@ namespace Qubriq.API.Migrations
                     b.Navigation("SubmittedByUser");
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.DisruptionNotificationLog", b =>
+                {
+                    b.HasOne("Qubriq.API.Models.LogisticsHub", "Hub")
+                        .WithMany()
+                        .HasForeignKey("HubId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Qubriq.API.Models.Shipment", "Shipment")
+                        .WithMany()
+                        .HasForeignKey("ShipmentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Hub");
+
+                    b.Navigation("Shipment");
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.Driver", b =>
                 {
                     b.HasOne("Qubriq.API.Models.User", "User")
@@ -1542,6 +2014,44 @@ namespace Qubriq.API.Migrations
                         .IsRequired();
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.HubConnection", b =>
+                {
+                    b.HasOne("Qubriq.API.Models.LogisticsHub", "FromHub")
+                        .WithMany()
+                        .HasForeignKey("FromHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Qubriq.API.Models.LogisticsHub", "ToHub")
+                        .WithMany()
+                        .HasForeignKey("ToHubId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("FromHub");
+
+                    b.Navigation("ToHub");
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.Invoice", b =>
+                {
+                    b.HasOne("Qubriq.API.Models.Customer", "Customer")
+                        .WithMany()
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Qubriq.API.Models.Shipment", "Shipment")
+                        .WithMany()
+                        .HasForeignKey("ShipmentId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("Shipment");
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.LoadingPlanApproval", b =>
@@ -1607,6 +2117,17 @@ namespace Qubriq.API.Migrations
                     b.Navigation("OptimizationRun");
 
                     b.Navigation("ShipmentPackage");
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.Payment", b =>
+                {
+                    b.HasOne("Qubriq.API.Models.Invoice", "Invoice")
+                        .WithMany("Payments")
+                        .HasForeignKey("InvoiceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Invoice");
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.PredictionActual", b =>
@@ -1836,6 +2357,23 @@ namespace Qubriq.API.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("Qubriq.API.Models.Vehicle", b =>
+                {
+                    b.HasOne("Qubriq.API.Models.Driver", "PrimaryDriver")
+                        .WithOne("PrimaryVehicle")
+                        .HasForeignKey("Qubriq.API.Models.Vehicle", "PrimaryDriverId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("Qubriq.API.Models.VehicleCategory", "VehicleCategory")
+                        .WithMany("Vehicles")
+                        .HasForeignKey("VehicleCategoryId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("PrimaryDriver");
+
+                    b.Navigation("VehicleCategory");
+                });
+
             modelBuilder.Entity("Qubriq.API.Models.VehicleTelemetryLog", b =>
                 {
                     b.HasOne("Qubriq.API.Models.RoutePlan", "RoutePlan")
@@ -1874,6 +2412,13 @@ namespace Qubriq.API.Migrations
             modelBuilder.Entity("Qubriq.API.Models.Driver", b =>
                 {
                     b.Navigation("Assignments");
+
+                    b.Navigation("PrimaryVehicle");
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.Invoice", b =>
+                {
+                    b.Navigation("Payments");
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.OptimizationRun", b =>
@@ -1949,6 +2494,11 @@ namespace Qubriq.API.Migrations
                     b.Navigation("Assignments");
 
                     b.Navigation("OptimizationRuns");
+                });
+
+            modelBuilder.Entity("Qubriq.API.Models.VehicleCategory", b =>
+                {
+                    b.Navigation("Vehicles");
                 });
 
             modelBuilder.Entity("Qubriq.API.Models.WhatsAppConversation", b =>

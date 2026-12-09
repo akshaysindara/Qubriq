@@ -8,6 +8,14 @@ public class ShipmentRecipient
 
     public long UserId { get; set; }
 
+    public string? RecipientName { get; set; }
+
+    public string? RecipientEmail { get; set; }
+
+    public string? RecipientPhone { get; set; }
+
+    public int PackageCount { get; set; } = 1;
+
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public Shipment Shipment { get; set; } = null!;

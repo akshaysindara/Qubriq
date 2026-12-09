@@ -160,8 +160,49 @@ public class AuthService
                 Roles = roles,
                 RecipientType = roles.Contains("ShipmentRecipient")
                     ? user.RecipientType
-                    : null
+                    : null,
+                MustChangePassword = user.MustChangePassword
             }
         };
+    }
+
+    public async Task<(bool Success, string Message)> ChangePasswordAsync(
+        long userId,
+        ChangePasswordRequest request,
+        CancellationToken ct = default)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(x => x.Id == userId && x.IsActive, ct);
+        if (user == null)
+        {
+            return (false, "Active user account not found.");
+        }
+
+        if (string.IsNullOrWhiteSpace(user.PasswordHash))
+        {
+            return (false, "Password login is not enabled for this account.");
+        }
+
+        var verify = _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, request.CurrentPassword);
+        if (verify == PasswordVerificationResult.Failed)
+        {
+            return (false, "Current password is incorrect.");
+        }
+
+        user.PasswordHash = _passwordHasher.HashPassword(user, request.NewPassword);
+        user.MustChangePassword = false;
+        user.UpdatedAtUtc = DateTime.UtcNow;
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            UserId = user.Id,
+            Action = "PASSWORD_CHANGED",
+            EntityType = "User",
+            EntityId = user.Id.ToString(),
+            Details = "User changed password.",
+            CreatedAtUtc = DateTime.UtcNow
+        });
+
+        await _db.SaveChangesAsync(ct);
+        return (true, "Password updated successfully.");
     }
 }

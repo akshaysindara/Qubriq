@@ -56,7 +56,29 @@ Run the cumulative test suite from the project root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\Run-Qubriq-Tests.ps1
+powershell -ExecutionPolicy Bypass -File .\tests\Run-Qubriq-Enhancements-Tests.ps1
 ```
+
+## Implemented Feature Enhancements (Modules 1–6)
+
+1. **Dispatcher Signup & Auto Recipient Provisioning**:
+   - `/signup/dispatcher` (`POST /api/auth/register/dispatcher`) creates pending `OperationsDispatcher` accounts requiring Admin approval.
+   - Customer bookings support manual and CSV receiver entry (`name,email,phone,package_count,tracking_id`), creating `ShipmentRecipient` accounts transactionally with `MustChangePassword = true` and `SmsOutboxMessages` (`ISmsProvider` / `MockSmsProvider` / `TwilioSmsProvider`).
+   - `POST /api/auth/change-password` and `GET /api/recipient/shipments/track/{trackingNumber}` enforce recipient isolation.
+2. **Hub Dependency Failure Simulation**:
+   - `LogisticsHubs`, `HubConnections`, and `DisruptionNotificationLogs` back `GET /api/network/hubs`, `POST /api/network/simulate-failure`, and `POST /api/network/hubs/{id}/status` without mutating live shipments during simulation.
+3. **Simplified Fleet & Capacity Planning UI (3 Tabs) & Direct Vehicle-to-Driver Assignment**:
+   - **Overview**: 4 summary metrics (Total Vehicles, Available Vehicles, Assigned Vehicles, Available Drivers), Vehicle Availability Summary by category, Recent Vehicle Assignments, and Vehicles Currently on Trips.
+   - **Vehicles**: Search/Category/Availability filters, compact vehicle cards with View Details, Assign/Change Driver, and Edit actions, plus `+ Add Vehicle` modal populated from the 7 permanent categories.
+   - **Drivers & Assignments**: 6-step shipment-to-vehicle assignment workflow (`VehicleSelectionCards.jsx` with 7 permanent compact category cards, selectable vehicles, primary-driver auto-matching, and manual override), compact Drivers table, and Assignments table with `Release`.
+4. **Automatic Compliance & E-Way Bill PDF**:
+   - `ComplianceRecords` are auto-created during booking confirmation, with external NIC portal link (`https://ewaybillgst.gov.in/`), E-Way Bill metadata updates, document upload, and `QuestPDF` export (`GET /api/compliance/records/{id}/pdf`).
+5. **Admin Settings, Analytics, Finance & Complete PDF Report**:
+   - `AdminUsersController` (list, filter, activate/deactivate with last-Admin guard, edit, password reset), `AdminAnalyticsController`, `AdminFinanceController` (`Invoices`, `Payments`), and `AdminReportsController` (`GET /api/admin/reports/complete-pdf`).
+
+### External Integration Configuration (User Secrets / Environment Variables)
+- `Sms:Provider`: `Mock` (Development default) or `Twilio`
+- `Sms:Twilio:AccountSid`, `Sms:Twilio:AuthToken`, `Sms:Twilio:FromNumber`: Required when `Sms:Provider` is `Twilio`.
 
 Default API test address: http://127.0.0.1:5080
 

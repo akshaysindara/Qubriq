@@ -1,4 +1,4 @@
-﻿import { apiRequest } from "./apiClient";
+import { apiRequest } from "./apiClient";
 
 export const recipientService = {
     getShipments() {
@@ -11,6 +11,10 @@ export const recipientService = {
 
     getTracking(id) {
         return apiRequest(`/api/recipient/shipments/${id}/tracking`);
+    },
+
+    trackByNumber(trackingNumber) {
+        return apiRequest(`/api/recipient/shipments/track/${encodeURIComponent(trackingNumber)}`);
     },
 
     updateStatus(id, status) {

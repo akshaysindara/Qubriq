@@ -4,6 +4,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 using Qubriq.API.Data;
 using Qubriq.API.Models;
 
@@ -354,6 +357,190 @@ public sealed class ComplianceController : ControllerBase
             message = $"E-Way Bill validity extended by +24 hours for {shipment.TrackingNumber}."
         });
     }
+
+    [HttpGet("records")]
+    public async Task<IActionResult> GetComplianceRecords()
+    {
+        var shipmentsWithoutCompliance = await _db.Shipments
+            .Include(s => s.Customer)
+            .Where(s => s.Status != "Draft" && s.Status != "Cancelled" &&
+                        !_db.ComplianceRecords.Any(c => c.ShipmentId == s.Id))
+            .ToListAsync();
+
+        if (shipmentsWithoutCompliance.Count > 0)
+        {
+            foreach (var s in shipmentsWithoutCompliance)
+            {
+                _db.ComplianceRecords.Add(new ComplianceRecord
+                {
+                    ShipmentId = s.Id,
+                    TrackingNumber = s.TrackingNumber,
+                    ConsignorName = s.Customer?.CompanyName,
+                    ConsignorAddress = s.Customer?.Address,
+                    ConsigneeName = s.Customer?.ContactName,
+                    Origin = s.Origin,
+                    Destination = s.Destination,
+                    ComplianceStatus = "Pending E-Way Bill",
+                    IsEwayBillRegistered = false,
+                    CreatedAtUtc = s.CreatedAtUtc,
+                    UpdatedAtUtc = DateTime.UtcNow
+                });
+            }
+            await _db.SaveChangesAsync();
+        }
+
+        var records = await _db.ComplianceRecords
+            .AsNoTracking()
+            .OrderByDescending(c => c.CreatedAtUtc)
+            .ToListAsync();
+
+        return Ok(records);
+    }
+
+    [HttpPut("records/{id:long}/ewaybill")]
+    public async Task<IActionResult> UpdateEwayBillRecord(
+        long id,
+        [FromBody] UpdateComplianceEwayBillRequest request)
+    {
+        var record = await _db.ComplianceRecords.FirstOrDefaultAsync(c => c.Id == id);
+        if (record == null) return NotFound(new { message = "Compliance record not found." });
+
+        record.EwayBillNumber = request.EwayBillNumber?.Trim();
+        record.GeneratedAtUtc = request.GeneratedAtUtc;
+        record.ValidUntilUtc = request.ValidUntilUtc;
+        record.ConsignorName = request.ConsignorName?.Trim() ?? record.ConsignorName;
+        record.ConsignorAddress = request.ConsignorAddress?.Trim() ?? record.ConsignorAddress;
+        record.ConsigneeName = request.ConsigneeName?.Trim() ?? record.ConsigneeName;
+        record.ConsigneeAddress = request.ConsigneeAddress?.Trim() ?? record.ConsigneeAddress;
+        record.TransporterId = request.TransporterId?.Trim();
+        record.VehicleNumber = request.VehicleNumber?.Trim();
+        record.DocumentNumber = request.DocumentNumber?.Trim();
+        record.DocumentDateUtc = request.DocumentDateUtc;
+        record.DistanceKm = request.DistanceKm;
+        record.IsEwayBillRegistered = !string.IsNullOrWhiteSpace(record.EwayBillNumber);
+        record.ComplianceStatus = string.IsNullOrWhiteSpace(request.ComplianceStatus)
+            ? (record.IsEwayBillRegistered ? "Registered" : "Pending E-Way Bill")
+            : request.ComplianceStatus.Trim();
+        record.UpdatedAtUtc = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync();
+        return Ok(record);
+    }
+
+    [HttpPost("records/{id:long}/document")]
+    public async Task<IActionResult> UploadSupportingDocument(long id, IFormFile? file)
+    {
+        var record = await _db.ComplianceRecords.FirstOrDefaultAsync(c => c.Id == id);
+        if (record == null) return NotFound(new { message = "Compliance record not found." });
+        if (file == null || file.Length == 0)
+            return BadRequest(new { message = "A non-empty supporting document file is required." });
+
+        record.SupportingDocumentName = Path.GetFileName(file.FileName);
+        record.UpdatedAtUtc = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+
+        return Ok(new { record.Id, record.SupportingDocumentName });
+    }
+
+    [HttpGet("records/{id:long}/pdf")]
+    public async Task<IActionResult> ExportCompliancePdf(long id)
+    {
+        var record = await _db.ComplianceRecords
+            .AsNoTracking()
+            .Include(c => c.Shipment)
+                .ThenInclude(s => s.Customer)
+            .FirstOrDefaultAsync(c => c.Id == id);
+
+        if (record == null) return NotFound(new { message = "Compliance record not found." });
+
+        var generatedTimestamp = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+
+        var pdfBytes = Document.Create(container =>
+        {
+            container.Page(page =>
+            {
+                page.Size(PageSizes.A4);
+                page.Margin(32);
+                page.DefaultTextStyle(x => x.FontSize(10));
+
+                page.Header().Column(col =>
+                {
+                    col.Item().Text("QUBRIQ LOGISTICS OPERATING SYSTEM").Bold().FontSize(15).FontColor(Colors.Blue.Darken3);
+                    col.Item().Text("Compliance & E-Way Bill Summary").FontSize(12).SemiBold();
+                    col.Item().PaddingTop(4).LineHorizontal(1).LineColor(Colors.Grey.Lighten1);
+                });
+
+                page.Content().PaddingVertical(12).Column(col =>
+                {
+                    col.Spacing(8);
+
+                    col.Item().Text($"Tracking ID: {record.TrackingNumber}").Bold().FontSize(11);
+                    col.Item().Text($"Booking Reference: SHP-{record.ShipmentId} · Status: {record.Shipment?.Status ?? "—"}");
+                    col.Item().Text($"Compliance Status: {record.ComplianceStatus} · E-Way Bill Registered: {(record.IsEwayBillRegistered ? "Yes" : "No")}");
+
+                    col.Item().PaddingTop(6).Table(table =>
+                    {
+                        table.ColumnsDefinition(cols =>
+                        {
+                            cols.RelativeColumn(1);
+                            cols.RelativeColumn(2);
+                        });
+
+                        void Row(string label, string? value)
+                        {
+                            table.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten2).Padding(6).Text(label).SemiBold();
+                            table.Cell().Border(0.5f).BorderColor(Colors.Grey.Lighten2).Padding(6).Text(string.IsNullOrWhiteSpace(value) ? "—" : value);
+                        }
+
+                        Row("Origin", record.Origin);
+                        Row("Destination", record.Destination);
+                        Row("Distance (km)", record.DistanceKm?.ToString("0.##"));
+                        Row("Consignor", $"{record.ConsignorName} ({record.ConsignorAddress ?? "—"})");
+                        Row("Consignee", $"{record.ConsigneeName} ({record.ConsigneeAddress ?? "—"})");
+                        Row("E-Way Bill Number", record.EwayBillNumber);
+                        Row("Generation Date (UTC)", record.GeneratedAtUtc?.ToString("yyyy-MM-dd HH:mm"));
+                        Row("Valid Until (UTC)", record.ValidUntilUtc?.ToString("yyyy-MM-dd HH:mm"));
+                        Row("Transporter ID", record.TransporterId);
+                        Row("Vehicle Number", record.VehicleNumber);
+                        Row("Document Number", record.DocumentNumber);
+                        Row("Document Date (UTC)", record.DocumentDateUtc?.ToString("yyyy-MM-dd"));
+                        Row("Supporting Document", record.SupportingDocumentName);
+                    });
+
+                    col.Item().PaddingTop(10).Text("Note: Official Indian E-Way Bill authentication and registration are completed externally on https://ewaybillgst.gov.in/.").Italic().FontSize(9).FontColor(Colors.Grey.Darken1);
+                });
+
+                page.Footer().Row(row =>
+                {
+                    row.RelativeItem().Text($"Generated: {generatedTimestamp}").FontSize(8).FontColor(Colors.Grey.Darken1);
+                    row.RelativeItem().AlignRight().Text(x =>
+                    {
+                        x.Span("Page ").FontSize(8);
+                        x.CurrentPageNumber().FontSize(8);
+                    });
+                });
+            });
+        }).GeneratePdf();
+
+        return File(pdfBytes, "application/pdf", $"Qubriq-EWayBill-{record.TrackingNumber}.pdf");
+    }
+}
+
+public sealed class UpdateComplianceEwayBillRequest
+{
+    public string? EwayBillNumber { get; set; }
+    public DateTime? GeneratedAtUtc { get; set; }
+    public DateTime? ValidUntilUtc { get; set; }
+    public string? ConsignorName { get; set; }
+    public string? ConsignorAddress { get; set; }
+    public string? ConsigneeName { get; set; }
+    public string? ConsigneeAddress { get; set; }
+    public string? TransporterId { get; set; }
+    public string? VehicleNumber { get; set; }
+    public string? DocumentNumber { get; set; }
+    public DateTime? DocumentDateUtc { get; set; }
+    public decimal? DistanceKm { get; set; }
+    public string? ComplianceStatus { get; set; }
 }
 
 public sealed class GenerateEwayBillRequest

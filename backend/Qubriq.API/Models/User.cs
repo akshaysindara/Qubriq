@@ -16,8 +16,13 @@ public class User
     public string? RecipientType { get; set; }
 
     public bool IsActive { get; set; } = true;
-
+
+
+    public string? PhoneNumber { get; set; }
+
     public bool RequiresAdminApproval { get; set; } = false;
+
+    public bool MustChangePassword { get; set; } = false;
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public DateTime? UpdatedAtUtc { get; set; }
