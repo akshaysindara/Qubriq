@@ -3,7 +3,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Qubriq.API.Data;
 using Qubriq.API.Models;
-using Qubriq.API.Services.Sms;
 
 namespace Qubriq.API.Controllers;
 
@@ -21,14 +20,10 @@ public class NetworkSimulationController : ControllerBase
     ];
 
     private readonly QubriqDbContext _db;
-    private readonly SmsOutboxDispatcher _smsOutbox;
 
-    public NetworkSimulationController(
-        QubriqDbContext db,
-        SmsOutboxDispatcher smsOutbox)
+    public NetworkSimulationController(QubriqDbContext db)
     {
         _db = db;
-        _smsOutbox = smsOutbox;
     }
 
     public sealed class SimulateHubFailureRequest
@@ -60,7 +55,7 @@ public class NetworkSimulationController : ControllerBase
         var activeShipments = await _db.Shipments
             .AsNoTracking()
             .Where(s => s.Status != "Delivered" && s.Status != "Completed" && s.Status != "Cancelled")
-            .Select(s => new { s.Id, s.Origin, s.Destination, s.Status })
+            .Select(s => new { s.Id, s.TrackingNumber, s.Origin, s.Destination, s.Status })
             .ToListAsync(ct);
 
         var hubDtos = hubs.Select(h =>
@@ -103,7 +98,21 @@ public class NetworkSimulationController : ControllerBase
             c.TransitHours
         });
 
-        return Ok(new { hubs = hubDtos, connections = connectionDtos });
+        var shipmentDtos = activeShipments.Select(s => new
+        {
+            s.Id,
+            s.TrackingNumber,
+            s.Origin,
+            s.Destination,
+            s.Status,
+            matchingHubIds = hubs
+                .Where(h => s.Origin.Contains(h.City, StringComparison.OrdinalIgnoreCase)
+                         || s.Destination.Contains(h.City, StringComparison.OrdinalIgnoreCase))
+                .Select(h => h.Id)
+                .ToList()
+        });
+
+        return Ok(new { hubs = hubDtos, connections = connectionDtos, activeShipments = shipmentDtos });
     }
 
     [HttpPost("hubs/{id:long}/status")]
@@ -227,21 +236,6 @@ public class NetworkSimulationController : ControllerBase
 
                 if (recipient?.RecipientPhone != null)
                 {
-                    var prefix = request.IsSimulation ? "[SIMULATION TEST] " : "";
-                    var msg = $"{prefix}Qubriq Delay Notice: Shipment {s.TrackingNumber} delayed by ~{extraTransitHours}h due to {reason}. Revised ETA: {revisedEta:yyyy-MM-dd HH:mm} UTC.";
-
-                    _db.SmsOutboxMessages.Add(new SmsOutboxMessage
-                    {
-                        RecipientPhone = recipient.RecipientPhone,
-                        MessageBody = msg,
-                        Purpose = "DelayNotification",
-                        RelatedEntityType = "Shipment",
-                        RelatedEntityId = s.Id.ToString(),
-                        Status = "Pending",
-                        IsSimulated = request.IsSimulation,
-                        CreatedAtUtc = DateTime.UtcNow
-                    });
-
                     _db.DisruptionNotificationLogs.Add(new DisruptionNotificationLog
                     {
                         ShipmentId = s.Id,
@@ -259,7 +253,6 @@ public class NetworkSimulationController : ControllerBase
         if (notificationsQueued > 0)
         {
             await _db.SaveChangesAsync(ct);
-            await _smsOutbox.DispatchPendingAsync(ct);
         }
 
         var affectedCustomers = affected.Select(s => s.CustomerId).Distinct().Count();

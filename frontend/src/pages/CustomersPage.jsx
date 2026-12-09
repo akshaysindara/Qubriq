@@ -8,7 +8,8 @@ const emptyForm = {
     contactName: "",
     email: "",
     phone: "",
-    address: ""
+    address: "",
+    password: ""
 };
 
 function getInitials(name) {
@@ -153,6 +154,18 @@ function CustomersPage() {
             return;
         }
 
+        const pwd = (form.password || "").trim();
+        if (!editingCustomer && pwd.length > 0) {
+            if (!payload.email) {
+                setFormError("Email address is required to create a login account.");
+                return;
+            }
+            if (pwd.length < 12 || pwd.length > 128) {
+                setFormError("Login password must contain between 12 and 128 characters.");
+                return;
+            }
+        }
+
         setSaving(true);
 
         try {
@@ -160,8 +173,17 @@ function CustomersPage() {
                 await customerService.update(editingCustomer.id, payload);
                 setSuccess(`${payload.companyName} updated successfully.`);
             } else {
-                await customerService.create(payload);
-                setSuccess(`${payload.companyName} added successfully.`);
+                const created = await customerService.create(payload);
+                if (pwd.length > 0 && created?.id) {
+                    await customerService.provisionAccount(created.id, {
+                        fullName: payload.contactName || payload.companyName,
+                        email: payload.email,
+                        password: pwd
+                    });
+                    setSuccess(`${payload.companyName} and login account (${payload.email}) created successfully.`);
+                } else {
+                    setSuccess(`${payload.companyName} added successfully.`);
+                }
             }
 
             setShowForm(false);
@@ -567,6 +589,21 @@ function CustomersPage() {
                                                 maxLength={30}
                                             />
                                         </label>
+
+                                        {!editingCustomer && (
+                                            <label className="cm-field">
+                                                <span>Login Password (Optional, 12+ chars)</span>
+                                                <input
+                                                    type="password"
+                                                    name="password"
+                                                    value={form.password || ""}
+                                                    onChange={handleInputChange}
+                                                    placeholder="Set password to enable portal login"
+                                                    minLength={12}
+                                                    maxLength={128}
+                                                />
+                                            </label>
+                                        )}
                                     </div>
                                 </div>
 

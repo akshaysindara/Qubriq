@@ -14,7 +14,14 @@
     padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
+    border-top: 3px solid #2563eb;
+    transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.lt-kpi-card:hover {
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
 }
 
 .lt-kpi-label {
@@ -38,9 +45,15 @@
 
 .lt-layout {
     display: grid;
-    grid-template-columns: 330px 1fr;
-    gap: 18px;
+    grid-template-columns: 390px 1fr;
+    gap: 20px;
     align-items: start;
+}
+
+.lt-left-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
 }
 
 @media (max-width: 1080px) {
@@ -86,15 +99,21 @@
     border: 1.5px solid #e2e8f0;
     background: #ffffff;
     cursor: pointer;
-    transition: border-color 0.15s ease, background 0.15s ease;
+    transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     display: flex;
     flex-direction: column;
     gap: 6px;
 }
 
+.lt-vehicle-item:hover {
+    border-color: #93c5fd;
+    background: #f8fafc;
+}
+
 .lt-vehicle-item.active {
     border-color: #2563eb;
-    background: #f8faff;
+    background: #eff6ff;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.12);
 }
 
 .lt-vehicle-top {
@@ -188,15 +207,16 @@
 
 .lt-map-wrap {
     border-radius: 10px;
-    border: 1px solid #e2e8f0;
-    background: linear-gradient(180deg, #f8fafc 0%, #eff6ff 100%);
-    padding: 12px;
+    border: 1px solid #cbd5e1;
+    overflow: hidden;
+    height: 380px;
+    background: #eff6ff;
 }
 
-.lt-map-svg {
+.lt-leaflet-map {
     width: 100%;
-    height: 245px;
-    display: block;
+    height: 100%;
+    z-index: 1;
 }
 
 .lt-action-bar {
@@ -208,8 +228,9 @@
 
 .lt-bottom-grid {
     display: grid;
-    grid-template-columns: 1.15fr 1fr;
-    gap: 18px;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+    align-items: stretch;
 }
 
 @media (max-width: 960px) {
@@ -222,7 +243,7 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    max-height: 310px;
+    max-height: 420px;
     overflow-y: auto;
     padding-right: 4px;
 }

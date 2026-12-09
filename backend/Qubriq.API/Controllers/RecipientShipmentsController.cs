@@ -26,11 +26,6 @@ public class RecipientShipmentsController : ControllerBase
         _predictive = predictive;
     }
 
-    public RecipientShipmentsController(QubriqDbContext db)
-    {
-        _db = db;
-    }
-
     private long? UserId()
     {
         var value = User.FindFirst("sub")?.Value ??
@@ -172,11 +167,13 @@ public class RecipientShipmentsController : ControllerBase
                 x.DeliveryTimeWindow,
                 trackingEvents = x.TrackingEvents
                     .OrderByDescending(e => e.EventTimestampUtc)
-                    .Select(e => new { e.Id, e.Status, e.Location, e.Description, e.EventTimestampUtc }),
+                    .Select(e => new { e.Id, e.Status, e.Location, e.Description, e.EventTimestampUtc })
+                    .ToList(),
                 deliveryProofs = _db.DeliveryProofs
                     .Where(p => p.ShipmentId == x.Id)
                     .OrderByDescending(p => p.SubmittedAtUtc)
                     .Select(p => new { p.Id, p.ProofType, p.FileReference, p.Remarks, p.SubmittedAtUtc })
+                    .ToList()
             })
             .FirstOrDefaultAsync();
 

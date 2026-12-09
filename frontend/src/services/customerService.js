@@ -1,4 +1,4 @@
-﻿import { apiRequest } from "./apiClient";
+import { apiRequest } from "./apiClient";
 
 const BASE_URL = "/api/customers";
 
@@ -41,6 +41,13 @@ export const customerService = {
         return apiRequest(`${BASE_URL}/${id}/status`, {
             method: "PATCH",
             body: JSON.stringify({ isActive })
+        });
+    },
+
+    provisionAccount(customerId, payload) {
+        return apiRequest(`/api/admin/customers/${customerId}/account`, {
+            method: "POST",
+            body: JSON.stringify(payload)
         });
     }
 };

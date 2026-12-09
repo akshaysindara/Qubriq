@@ -1405,6 +1405,9 @@ namespace Qubriq.API.Migrations
                     b.Property<long>("ShipmentId")
                         .HasColumnType("bigint");
 
+                    b.Property<bool>("SmsConsent")
+                        .HasColumnType("tinyint(1)");
+
                     b.Property<long>("UserId")
                         .HasColumnType("bigint");
 
@@ -1481,9 +1484,15 @@ namespace Qubriq.API.Migrations
                     b.Property<DateTime>("CreatedAtUtc")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<string>("ErrorCode")
+                        .HasColumnType("longtext");
+
                     b.Property<string>("ErrorMessage")
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
+
+                    b.Property<bool>("IsPermanentFailure")
+                        .HasColumnType("tinyint(1)");
 
                     b.Property<bool>("IsSimulated")
                         .HasColumnType("tinyint(1)");
@@ -1493,8 +1502,15 @@ namespace Qubriq.API.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("varchar(1000)");
 
+                    b.Property<DateTime?>("NextRetryAtUtc")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<DateTime?>("ProcessedAtUtc")
                         .HasColumnType("datetime(6)");
+
+                    b.Property<string>("ProviderMessageId")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
 
                     b.Property<string>("ProviderName")
                         .HasMaxLength(40)
@@ -1517,6 +1533,9 @@ namespace Qubriq.API.Migrations
                     b.Property<string>("RelatedEntityType")
                         .HasMaxLength(50)
                         .HasColumnType("varchar(50)");
+
+                    b.Property<int>("RetryCount")
+                        .HasColumnType("int");
 
                     b.Property<string>("Status")
                         .IsRequired()

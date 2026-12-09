@@ -3,6 +3,9 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using QuestPDF.Fluent;
+using QuestPDF.Helpers;
+using QuestPDF.Infrastructure;
 using Qubriq.API.Data;
 using Qubriq.API.Services.PredictiveIntelligence;
 
@@ -76,9 +79,14 @@ public class PredictiveIntelligenceController : ControllerBase
                 s.Destination,
                 s.Status,
                 s.Priority,
+                s.CreatedAtUtc,
                 s.ExpectedDeliveryUtc,
                 LatestPrediction = s.Predictions
                     .OrderByDescending(p => p.CreatedAtUtc)
+                    .FirstOrDefault(),
+                PreviousPrediction = s.Predictions
+                    .OrderByDescending(p => p.CreatedAtUtc)
+                    .Skip(1)
                     .FirstOrDefault()
             })
             .ToListAsync();
@@ -123,18 +131,31 @@ public class PredictiveIntelligenceController : ControllerBase
                 dow =>
                 {
                     var count = recentShipments.Count(d => d.DayOfWeek == dow);
-                    return Math.Max(1, (int)Math.Round(count / 4.0));
+                    return Math.Round(count / 4.0, 1);
                 });
+
+        var next7Start = DateTime.UtcNow.Date.AddDays(1);
+        var next7End = DateTime.UtcNow.Date.AddDays(8);
+        var scheduledPickupDates = await _db.Shipments
+            .AsNoTracking()
+            .Where(s => s.PickupDateUtc.HasValue && s.PickupDateUtc.Value >= next7Start && s.PickupDateUtc.Value < next7End)
+            .Select(s => s.PickupDateUtc!.Value.Date)
+            .ToListAsync();
 
         var forecast7Days = Enumerable.Range(1, 7)
             .Select(offset =>
             {
                 var date = DateTime.UtcNow.Date.AddDays(offset);
+                var histAvg = dayOfWeekAvg[date.DayOfWeek];
+                var expected = recentShipments.Count == 0 ? 0 : (int)Math.Round(histAvg);
+                var actualCount = scheduledPickupDates.Count(d => d == date);
                 return new
                 {
                     date = date.ToString("yyyy-MM-dd"),
                     day = date.ToString("ddd"),
-                    expectedShipments = dayOfWeekAvg[date.DayOfWeek]
+                    expectedShipments = expected,
+                    historicalAverage = histAvg,
+                    actualScheduledShipments = actualCount
                 };
             })
             .ToList();
@@ -197,22 +218,55 @@ public class PredictiveIntelligenceController : ControllerBase
 
         var alerts = await _db.PredictionAlerts
             .AsNoTracking()
-            .Where(a => !a.IsAcknowledged)
-            .OrderByDescending(a => a.CreatedAtUtc)
-            .Take(10)
+            .OrderBy(a => a.IsAcknowledged)
+            .ThenByDescending(a => a.CreatedAtUtc)
+            .Take(50)
             .Select(a => new
             {
                 a.Id,
                 a.ShipmentId,
                 trackingNumber = a.Shipment.TrackingNumber,
+                origin = a.Shipment.Origin,
+                destination = a.Shipment.Destination,
                 a.AlertType,
                 a.Severity,
                 a.Title,
                 a.Message,
                 a.RecommendedAction,
+                a.IsAcknowledged,
+                a.AcknowledgedAtUtc,
                 a.CreatedAtUtc
             })
             .ToListAsync();
+
+        var activeRouteIntelligence = activeShipments
+            .GroupBy(s => new { s.Origin, s.Destination })
+            .Select(g =>
+            {
+                var scored = g.Where(x => x.LatestPrediction != null).ToList();
+                var hCount = scored.Count(x => x.LatestPrediction!.RiskLevel == "High");
+                var mCount = scored.Count(x => x.LatestPrediction!.RiskLevel == "Medium");
+                var lCount = scored.Count(x => x.LatestPrediction!.RiskLevel == "Low");
+                var avgDelay = scored.Count > 0
+                    ? Math.Round(scored.Average(x => Math.Max(0, x.LatestPrediction!.PredictedDelayMinutes)), 1)
+                    : 0;
+                var level = hCount > 0 ? "High" : mCount > 0 ? "Medium" : "Low";
+                return new
+                {
+                    lane = $"{g.Key.Origin} -> {g.Key.Destination}",
+                    g.Key.Origin,
+                    g.Key.Destination,
+                    activeShipmentsCount = g.Count(),
+                    highRiskCount = hCount,
+                    mediumRiskCount = mCount,
+                    lowRiskCount = lCount,
+                    avgPredictedDelayMinutes = avgDelay,
+                    routeRiskLevel = level
+                };
+            })
+            .OrderByDescending(x => x.highRiskCount)
+            .ThenByDescending(x => x.avgPredictedDelayMinutes)
+            .ToList();
 
         var shipmentsList = activeShipments
             .OrderByDescending(x => x.LatestPrediction?.DelayProbability ?? -1m)
@@ -224,6 +278,7 @@ public class PredictiveIntelligenceController : ControllerBase
                 x.Destination,
                 x.Status,
                 x.Priority,
+                x.CreatedAtUtc,
                 x.ExpectedDeliveryUtc,
                 prediction = x.LatestPrediction == null ? null : new
                 {
@@ -233,8 +288,17 @@ public class PredictiveIntelligenceController : ControllerBase
                     x.LatestPrediction.DelayProbability,
                     x.LatestPrediction.RiskLevel,
                     x.LatestPrediction.ConfidenceScore,
+                    x.LatestPrediction.ModelVersion,
                     factors = ParseFactors(x.LatestPrediction.FactorsJson),
                     x.LatestPrediction.CreatedAtUtc
+                },
+                previousPrediction = x.PreviousPrediction == null ? null : new
+                {
+                    x.PreviousPrediction.Id,
+                    x.PreviousPrediction.PredictedEtaUtc,
+                    x.PreviousPrediction.PredictedDelayMinutes,
+                    x.PreviousPrediction.RiskLevel,
+                    x.PreviousPrediction.CreatedAtUtc
                 }
             })
             .ToList();
@@ -263,13 +327,124 @@ public class PredictiveIntelligenceController : ControllerBase
                 next7DaysExpectedShipments = forecast7Days.Sum(x => x.expectedShipments),
                 activeAlertsCount,
                 evaluatedActualsCount = actuals.Count,
-                meanAbsoluteErrorMinutes
+                meanAbsoluteErrorMinutes,
+                hasForecastHistory = recentShipments.Count > 0,
+                trailing28DayCount = recentShipments.Count
             },
             forecast7Days,
             routeRisks,
+            activeRouteIntelligence,
             alerts,
             shipments = shipmentsList
         });
+    }
+
+    [HttpGet("export-pdf")]
+    public async Task<IActionResult> ExportReportPdf()
+    {
+        if (!await Allowed("predictions.view"))
+            return Forbid();
+
+        var activeShipments = await _db.Shipments
+            .AsNoTracking()
+            .Where(s => s.Status != "Delivered" && s.Status != "Cancelled" && s.Status != "Rejected")
+            .Select(s => new
+            {
+                s.TrackingNumber,
+                s.Origin,
+                s.Destination,
+                s.Status,
+                s.ExpectedDeliveryUtc,
+                Latest = s.Predictions.OrderByDescending(p => p.CreatedAtUtc).FirstOrDefault()
+            })
+            .ToListAsync();
+
+        var openAlerts = await _db.PredictionAlerts
+            .AsNoTracking()
+            .Where(a => !a.IsAcknowledged)
+            .OrderByDescending(a => a.CreatedAtUtc)
+            .Take(30)
+            .Select(a => new { a.AlertType, a.Severity, Tracking = a.Shipment.TrackingNumber, a.Title, a.CreatedAtUtc })
+            .ToListAsync();
+
+        var generatedAt = DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+        var high = activeShipments.Count(x => x.Latest?.RiskLevel == "High");
+        var med = activeShipments.Count(x => x.Latest?.RiskLevel == "Medium");
+        var low = activeShipments.Count(x => x.Latest?.RiskLevel == "Low");
+
+        var pdfBytes = Document.Create(container =>
+        {
+            container.Page(page =>
+            {
+                page.Size(PageSizes.A4);
+                page.Margin(28);
+                page.DefaultTextStyle(x => x.FontSize(9));
+
+                page.Header().Column(col =>
+                {
+                    col.Item().Text("QUBRIQ — PREDICTIVE INTELLIGENCE OPERATIONAL REPORT").Bold().FontSize(14).FontColor(Colors.Blue.Darken3);
+                    col.Item().Text($"Generated: {generatedAt} · Model: Trailing 28-day baseline & rule-based risk scoring").FontSize(8).FontColor(Colors.Grey.Darken1);
+                    col.Item().PaddingTop(4).LineHorizontal(1).LineColor(Colors.Grey.Lighten1);
+                });
+
+                page.Content().PaddingVertical(10).Column(col =>
+                {
+                    col.Spacing(10);
+                    col.Item().Text($"Active Shipments: {activeShipments.Count} · High Risk: {high} · Medium Risk: {med} · Low Risk: {low} · Open Alerts: {openAlerts.Count}").Bold();
+
+                    col.Item().Text("High & Medium Risk Shipments").Bold().FontSize(11);
+                    var risky = activeShipments.Where(x => x.Latest?.RiskLevel == "High" || x.Latest?.RiskLevel == "Medium").ToList();
+                    if (risky.Count == 0)
+                    {
+                        col.Item().Text("No High or Medium risk active shipments.");
+                    }
+                    else
+                    {
+                        col.Item().Table(t =>
+                        {
+                            t.ColumnsDefinition(c => { c.RelativeColumn(2); c.RelativeColumn(3); c.RelativeColumn(1); c.RelativeColumn(1); });
+                            t.Header(h => { h.Cell().Text("Tracking ID").Bold(); h.Cell().Text("Route").Bold(); h.Cell().Text("Risk").Bold(); h.Cell().Text("Delay (min)").Bold(); });
+                            foreach (var r in risky)
+                            {
+                                t.Cell().Text(r.TrackingNumber);
+                                t.Cell().Text($"{r.Origin} -> {r.Destination}");
+                                t.Cell().Text(r.Latest!.RiskLevel);
+                                t.Cell().Text(r.Latest!.PredictedDelayMinutes.ToString());
+                            }
+                        });
+                    }
+
+                    col.Item().Text("Open Prediction Alerts").Bold().FontSize(11);
+                    if (openAlerts.Count == 0)
+                    {
+                        col.Item().Text("No unacknowledged prediction alerts.");
+                    }
+                    else
+                    {
+                        col.Item().Table(t =>
+                        {
+                            t.ColumnsDefinition(c => { c.RelativeColumn(2); c.RelativeColumn(2); c.RelativeColumn(1); c.RelativeColumn(3); });
+                            t.Header(h => { h.Cell().Text("Tracking ID").Bold(); h.Cell().Text("Type").Bold(); h.Cell().Text("Severity").Bold(); h.Cell().Text("Title").Bold(); });
+                            foreach (var a in openAlerts)
+                            {
+                                t.Cell().Text(a.Tracking);
+                                t.Cell().Text(a.AlertType);
+                                t.Cell().Text(a.Severity);
+                                t.Cell().Text(a.Title);
+                            }
+                        });
+                    }
+                });
+
+                page.Footer().Row(row =>
+                {
+                    row.RelativeItem().Text($"Qubriq Predictive Intelligence · {generatedAt}").FontSize(8).FontColor(Colors.Grey.Darken1);
+                    row.RelativeItem().AlignRight().Text(x => { x.Span("Page ").FontSize(8); x.CurrentPageNumber().FontSize(8); });
+                });
+            });
+        }).GeneratePdf();
+
+        return File(pdfBytes, "application/pdf", $"Qubriq-Predictive-Report-{DateTime.UtcNow:yyyyMMdd}.pdf");
     }
 
     [HttpGet("shipments/{id:long}")]
