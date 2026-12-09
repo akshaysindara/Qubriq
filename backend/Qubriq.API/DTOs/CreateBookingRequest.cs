@@ -58,4 +58,28 @@ public class CreateBookingRequest
 
     [RegularExpression("^(Draft|Confirmed)$")]
     public string Status { get; set; } = "Confirmed";
+
+    public List<BookingReceiverItemDto>? Receivers { get; set; }
+}
+
+public class BookingReceiverItemDto
+{
+    [Required]
+    [StringLength(150)]
+    public string FullName { get; set; } = string.Empty;
+
+    [Required]
+    [EmailAddress]
+    [StringLength(254)]
+    public string Email { get; set; } = string.Empty;
+
+    [Required]
+    [StringLength(30, MinimumLength = 7)]
+    public string PhoneNumber { get; set; } = string.Empty;
+
+    [Range(1, int.MaxValue)]
+    public int PackageCount { get; set; } = 1;
+
+    [StringLength(60)]
+    public string? TrackingNumber { get; set; }
 }

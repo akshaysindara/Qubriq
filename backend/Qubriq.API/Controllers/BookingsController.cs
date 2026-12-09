@@ -1,10 +1,15 @@
-﻿using System.Security.Claims;
+using System.Data;
+using System.Net.Mail;
+using System.Security.Claims;
+using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Qubriq.API.Data;
 using Qubriq.API.DTOs;
 using Qubriq.API.Models;
+using Qubriq.API.Services.Sms;
 
 namespace Qubriq.API.Controllers;
 
@@ -14,10 +19,13 @@ namespace Qubriq.API.Controllers;
 public class BookingsController : ControllerBase
 {
     private readonly QubriqDbContext _db;
+    private readonly SmsOutboxDispatcher _smsOutbox;
+    private readonly PasswordHasher<User> _passwordHasher = new();
 
-    public BookingsController(QubriqDbContext db)
+    public BookingsController(QubriqDbContext db, SmsOutboxDispatcher smsOutbox)
     {
         _db = db;
+        _smsOutbox = smsOutbox;
     }
 
     private long? GetAuthenticatedUserId()
@@ -225,51 +233,311 @@ public class BookingsController : ControllerBase
             });
         }
 
-        var trackingNumber =
-            $"QBR-{DateTime.UtcNow:yyyyMMdd}-" +
-            Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+        var receivers = request.Receivers?
+            .Where(r => r != null)
+            .ToList();
 
-        var shipment = new Shipment
+        if (receivers != null && receivers.Count > 0)
         {
-            TrackingNumber = trackingNumber,
-            CustomerId = customer.Id,
-            Origin = request.Origin.Trim(),
-            Destination = request.Destination.Trim(),
-            Status = request.Status,
-            CreatedAtUtc = DateTime.UtcNow,
-            ExpectedDeliveryUtc = request.ExpectedDeliveryUtc,
+            var seenTracking = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < receivers.Count; i++)
+            {
+                var rec = receivers[i];
+                var recEmail = rec.Email?.Trim().ToLowerInvariant() ?? string.Empty;
+                var recPhone = rec.PhoneNumber?.Trim() ?? string.Empty;
+                var digits = new string(recPhone.Where(char.IsDigit).ToArray());
 
-            CargoName = request.CargoName.Trim(),
-            CargoCategory = request.CargoCategory?.Trim(),
-            PackageCount = request.PackageCount,
-            TotalWeightKg = request.TotalWeightKg,
-            LengthCm = request.LengthCm,
-            WidthCm = request.WidthCm,
-            HeightCm = request.HeightCm,
-            IsFragile = request.IsFragile,
-            SpecialHandlingRequirements =
-                request.SpecialHandlingRequirements?.Trim(),
+                if (string.IsNullOrWhiteSpace(rec.FullName) || rec.FullName.Trim().Length > 150)
+                    return BadRequest(new { message = $"Receiver #{i + 1}: full name is required." });
 
-            Priority = request.Priority,
-            PickupDateUtc = request.PickupDateUtc,
-            DeliveryTimeWindow = request.DeliveryTimeWindow?.Trim(),
-            AdditionalInstructions =
-                request.AdditionalInstructions?.Trim()
-        };
+                try
+                {
+                    if (!string.Equals(new MailAddress(recEmail).Address, recEmail, StringComparison.OrdinalIgnoreCase))
+                        return BadRequest(new { message = $"Receiver #{i + 1}: invalid email address." });
+                }
+                catch (FormatException)
+                {
+                    return BadRequest(new { message = $"Receiver #{i + 1}: invalid email address." });
+                }
 
-        _db.Shipments.Add(shipment);
+                if (digits.Length < 7 || digits.Length > 15)
+                    return BadRequest(new { message = $"Receiver #{i + 1}: valid phone number (7-15 digits) is required." });
 
-        await _db.SaveChangesAsync();
+                if (rec.PackageCount < 1)
+                    return BadRequest(new { message = $"Receiver #{i + 1}: package count must be at least 1." });
 
+                if (!string.IsNullOrWhiteSpace(rec.TrackingNumber))
+                {
+                    var tn = rec.TrackingNumber.Trim().ToUpperInvariant();
+                    if (!seenTracking.Add(tn))
+                        return BadRequest(new { message = $"Duplicate tracking ID '{tn}' in receiver list." });
+                }
+            }
+
+            if (seenTracking.Count > 0)
+            {
+                var existingTn = await _db.Shipments
+                    .Where(s => seenTracking.Contains(s.TrackingNumber))
+                    .Select(s => s.TrackingNumber)
+                    .FirstOrDefaultAsync();
+                if (existingTn != null)
+                    return Conflict(new { message = $"Tracking ID '{existingTn}' already exists." });
+            }
+        }
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+
+        var createdShipments = new List<Shipment>();
+        var recipientRole = await _db.Roles.FirstOrDefaultAsync(r => r.Name == "ShipmentRecipient");
+
+        if (receivers != null && receivers.Count > 0)
+        {
+            if (recipientRole == null)
+            {
+                await tx.RollbackAsync();
+                return StatusCode(500, new { message = "ShipmentRecipient role is missing." });
+            }
+
+            foreach (var rec in receivers)
+            {
+                var trackingNumber = string.IsNullOrWhiteSpace(rec.TrackingNumber)
+                    ? $"QBR-{DateTime.UtcNow:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..8].ToUpperInvariant()}"
+                    : rec.TrackingNumber.Trim().ToUpperInvariant();
+
+                var shipment = new Shipment
+                {
+                    TrackingNumber = trackingNumber,
+                    CustomerId = customer.Id,
+                    Origin = request.Origin.Trim(),
+                    Destination = request.Destination.Trim(),
+                    Status = request.Status,
+                    CreatedAtUtc = DateTime.UtcNow,
+                    ExpectedDeliveryUtc = request.ExpectedDeliveryUtc,
+                    CargoName = request.CargoName.Trim(),
+                    CargoCategory = request.CargoCategory?.Trim(),
+                    PackageCount = rec.PackageCount,
+                    TotalWeightKg = request.TotalWeightKg,
+                    LengthCm = request.LengthCm,
+                    WidthCm = request.WidthCm,
+                    HeightCm = request.HeightCm,
+                    IsFragile = request.IsFragile,
+                    SpecialHandlingRequirements = request.SpecialHandlingRequirements?.Trim(),
+                    Priority = request.Priority,
+                    PickupDateUtc = request.PickupDateUtc,
+                    DeliveryTimeWindow = request.DeliveryTimeWindow?.Trim(),
+                    AdditionalInstructions = request.AdditionalInstructions?.Trim()
+                };
+
+                _db.Shipments.Add(shipment);
+                await _db.SaveChangesAsync();
+                createdShipments.Add(shipment);
+
+                var recEmail = rec.Email.Trim().ToLowerInvariant();
+                var recPhone = rec.PhoneNumber.Trim();
+                var recName = rec.FullName.Trim();
+
+                var recipientUser = await _db.Users
+                    .Include(u => u.UserRoles)
+                    .FirstOrDefaultAsync(u => u.Email == recEmail);
+
+                string? tempPassword = null;
+                if (recipientUser == null)
+                {
+                    tempPassword = GenerateSecureTempPassword();
+                    recipientUser = new User
+                    {
+                        FullName = recName,
+                        Email = recEmail,
+                        PhoneNumber = recPhone,
+                        RecipientType = "FinalRecipient",
+                        IsActive = true,
+                        EmailVerified = false,
+                        MustChangePassword = true,
+                        CreatedAtUtc = DateTime.UtcNow,
+                        UpdatedAtUtc = DateTime.UtcNow
+                    };
+                    recipientUser.PasswordHash = _passwordHasher.HashPassword(recipientUser, tempPassword);
+                    _db.Users.Add(recipientUser);
+                    await _db.SaveChangesAsync();
+
+                    _db.UserRoles.Add(new UserRole
+                    {
+                        UserId = recipientUser.Id,
+                        RoleId = recipientRole.Id,
+                        AssignedAtUtc = DateTime.UtcNow
+                    });
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(recipientUser.PhoneNumber))
+                        recipientUser.PhoneNumber = recPhone;
+                    if (string.IsNullOrWhiteSpace(recipientUser.RecipientType))
+                        recipientUser.RecipientType = "FinalRecipient";
+                    if (!recipientUser.UserRoles.Any(ur => ur.RoleId == recipientRole.Id))
+                    {
+                        _db.UserRoles.Add(new UserRole
+                        {
+                            UserId = recipientUser.Id,
+                            RoleId = recipientRole.Id,
+                            AssignedAtUtc = DateTime.UtcNow
+                        });
+                    }
+                }
+
+                _db.ShipmentRecipients.Add(new ShipmentRecipient
+                {
+                    ShipmentId = shipment.Id,
+                    UserId = recipientUser.Id,
+                    RecipientName = recName,
+                    RecipientEmail = recEmail,
+                    RecipientPhone = recPhone,
+                    PackageCount = rec.PackageCount,
+                    CreatedAtUtc = DateTime.UtcNow
+                });
+
+                _db.ComplianceRecords.Add(new ComplianceRecord
+                {
+                    ShipmentId = shipment.Id,
+                    TrackingNumber = shipment.TrackingNumber,
+                    ConsignorName = customer.CompanyName,
+                    ConsignorAddress = customer.Address,
+                    ConsigneeName = recName,
+                    Origin = shipment.Origin,
+                    Destination = shipment.Destination,
+                    ComplianceStatus = "Pending E-Way Bill",
+                    IsEwayBillRegistered = false,
+                    CreatedAtUtc = DateTime.UtcNow,
+                    UpdatedAtUtc = DateTime.UtcNow
+                });
+
+                var smsBody = tempPassword != null
+                    ? $"Qubriq: Shipment {trackingNumber} booked for you. Login: {recEmail} Temp Password: {tempPassword} (change on first login)."
+                    : $"Qubriq: Shipment {trackingNumber} booked for you. Sign in with {recEmail} to track your delivery.";
+
+                _db.SmsOutboxMessages.Add(new SmsOutboxMessage
+                {
+                    RecipientPhone = recPhone,
+                    MessageBody = smsBody,
+                    Purpose = "RecipientCredentials",
+                    RelatedEntityType = "Shipment",
+                    RelatedEntityId = shipment.Id.ToString(),
+                    Status = "Pending",
+                    CreatedAtUtc = DateTime.UtcNow
+                });
+            }
+
+            await _db.SaveChangesAsync();
+        }
+        else
+        {
+            var trackingNumber =
+                $"QBR-{DateTime.UtcNow:yyyyMMdd}-" +
+                Guid.NewGuid().ToString("N")[..8].ToUpperInvariant();
+
+            var shipment = new Shipment
+            {
+                TrackingNumber = trackingNumber,
+                CustomerId = customer.Id,
+                Origin = request.Origin.Trim(),
+                Destination = request.Destination.Trim(),
+                Status = request.Status,
+                CreatedAtUtc = DateTime.UtcNow,
+                ExpectedDeliveryUtc = request.ExpectedDeliveryUtc,
+
+                CargoName = request.CargoName.Trim(),
+                CargoCategory = request.CargoCategory?.Trim(),
+                PackageCount = request.PackageCount,
+                TotalWeightKg = request.TotalWeightKg,
+                LengthCm = request.LengthCm,
+                WidthCm = request.WidthCm,
+                HeightCm = request.HeightCm,
+                IsFragile = request.IsFragile,
+                SpecialHandlingRequirements =
+                    request.SpecialHandlingRequirements?.Trim(),
+
+                Priority = request.Priority,
+                PickupDateUtc = request.PickupDateUtc,
+                DeliveryTimeWindow = request.DeliveryTimeWindow?.Trim(),
+                AdditionalInstructions =
+                    request.AdditionalInstructions?.Trim()
+            };
+
+            _db.Shipments.Add(shipment);
+            await _db.SaveChangesAsync();
+            createdShipments.Add(shipment);
+
+            _db.ComplianceRecords.Add(new ComplianceRecord
+            {
+                ShipmentId = shipment.Id,
+                TrackingNumber = shipment.TrackingNumber,
+                ConsignorName = customer.CompanyName,
+                ConsignorAddress = customer.Address,
+                ConsigneeName = customer.ContactName,
+                Origin = shipment.Origin,
+                Destination = shipment.Destination,
+                ComplianceStatus = "Pending E-Way Bill",
+                IsEwayBillRegistered = false,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+            await _db.SaveChangesAsync();
+        }
+
+        await tx.CommitAsync();
+
+        // Dispatch outbox SMS outside the DB transaction.
+        if (receivers != null && receivers.Count > 0)
+        {
+            await _smsOutbox.DispatchPendingAsync();
+        }
+
+        var primary = createdShipments[0];
         return CreatedAtAction(
             nameof(GetBookings),
             new { },
             new
             {
-                shipment.Id,
-                shipment.TrackingNumber,
-                shipment.Status,
-                message = "Booking created successfully."
+                primary.Id,
+                primary.TrackingNumber,
+                primary.Status,
+                shipments = createdShipments.Select(s => new
+                {
+                    s.Id,
+                    s.TrackingNumber,
+                    s.Status,
+                    s.PackageCount
+                }),
+                message = createdShipments.Count > 1
+                    ? $"{createdShipments.Count} shipments booked and recipient accounts provisioned."
+                    : "Booking created successfully."
             });
+    }
+
+    private static string GenerateSecureTempPassword()
+    {
+        const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+        const string lower = "abcdefghijkmnopqrstuvwxyz";
+        const string digits = "23456789";
+        const string symbols = "!@#$%*";
+        const string all = upper + lower + digits + symbols;
+
+        Span<char> chars = stackalloc char[14];
+        chars[0] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
+        chars[1] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
+        chars[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
+        chars[3] = symbols[RandomNumberGenerator.GetInt32(symbols.Length)];
+
+        for (var i = 4; i < chars.Length; i++)
+        {
+            chars[i] = all[RandomNumberGenerator.GetInt32(all.Length)];
+        }
+
+        for (var i = chars.Length - 1; i > 0; i--)
+        {
+            var j = RandomNumberGenerator.GetInt32(i + 1);
+            (chars[i], chars[j]) = (chars[j], chars[i]);
+        }
+
+        return new string(chars);
     }
 }

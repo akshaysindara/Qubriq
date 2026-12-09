@@ -1,4 +1,4 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
 using Qubriq.API.Models;
 
 namespace Qubriq.API.Data;
@@ -47,6 +47,14 @@ public class QubriqDbContext : DbContext
     public DbSet<OptimizationRun> OptimizationRuns => Set<OptimizationRun>();
     public DbSet<PackagePlacement> PackagePlacements => Set<PackagePlacement>();
     public DbSet<LoadingPlanApproval> LoadingPlanApprovals => Set<LoadingPlanApproval>();
+    public DbSet<SmsOutboxMessage> SmsOutboxMessages => Set<SmsOutboxMessage>();
+    public DbSet<LogisticsHub> LogisticsHubs => Set<LogisticsHub>();
+    public DbSet<HubConnection> HubConnections => Set<HubConnection>();
+    public DbSet<DisruptionNotificationLog> DisruptionNotificationLogs => Set<DisruptionNotificationLog>();
+    public DbSet<VehicleCategory> VehicleCategories => Set<VehicleCategory>();
+    public DbSet<ComplianceRecord> ComplianceRecords => Set<ComplianceRecord>();
+    public DbSet<Invoice> Invoices => Set<Invoice>();
+    public DbSet<Payment> Payments => Set<Payment>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -103,6 +111,9 @@ public class QubriqDbContext : DbContext
                 .IsRequired(false);
 
             entity.Property(x => x.RecipientType)
+                .HasMaxLength(30);
+
+            entity.Property(x => x.PhoneNumber)
                 .HasMaxLength(30);
 
             entity.HasIndex(x => x.Email).IsUnique();
@@ -882,7 +893,135 @@ public class QubriqDbContext : DbContext
             entity.HasIndex(x => x.RecordedAtUtc);
         });
 
-        
+        modelBuilder.Entity<SmsOutboxMessage>(entity =>
+        {
+            entity.ToTable("SmsOutboxMessages");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.RecipientPhone).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.MessageBody).HasMaxLength(1000).IsRequired();
+            entity.Property(x => x.Purpose).HasMaxLength(50).IsRequired();
+            entity.Property(x => x.RelatedEntityType).HasMaxLength(50);
+            entity.Property(x => x.RelatedEntityId).HasMaxLength(64);
+            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.ProviderName).HasMaxLength(40);
+            entity.Property(x => x.ErrorMessage).HasMaxLength(500);
+            entity.HasIndex(x => new { x.Status, x.CreatedAtUtc });
+        });
+
+        modelBuilder.Entity<LogisticsHub>(entity =>
+        {
+            entity.ToTable("LogisticsHubs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Code).HasMaxLength(20).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(120).IsRequired();
+            entity.Property(x => x.City).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.Region).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.Latitude).HasPrecision(10, 7);
+            entity.Property(x => x.Longitude).HasPrecision(10, 7);
+            entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            entity.HasIndex(x => x.Code).IsUnique();
+        });
+
+        modelBuilder.Entity<HubConnection>(entity =>
+        {
+            entity.ToTable("HubConnections");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EdgeCode).HasMaxLength(30).IsRequired();
+            entity.Property(x => x.Highway).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.DistanceKm).HasPrecision(10, 2);
+            entity.Property(x => x.TransitHours).HasPrecision(6, 2);
+            entity.HasOne(x => x.FromHub).WithMany().HasForeignKey(x => x.FromHubId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.ToHub).WithMany().HasForeignKey(x => x.ToHubId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => x.EdgeCode).IsUnique();
+        });
+
+        modelBuilder.Entity<DisruptionNotificationLog>(entity =>
+        {
+            entity.ToTable("DisruptionNotificationLogs");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.DisruptionKey).HasMaxLength(100).IsRequired();
+            entity.HasOne(x => x.Shipment).WithMany().HasForeignKey(x => x.ShipmentId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Hub).WithMany().HasForeignKey(x => x.HubId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.ShipmentId, x.HubId, x.DisruptionKey }).IsUnique();
+        });
+
+        modelBuilder.Entity<VehicleCategory>(entity =>
+        {
+            entity.ToTable("VehicleCategories");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.RequiredLicenseType).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.DefaultCapacityKg).HasPrecision(12, 2);
+            entity.Property(x => x.DefaultLengthCm).HasPrecision(10, 2);
+            entity.Property(x => x.DefaultWidthCm).HasPrecision(10, 2);
+            entity.Property(x => x.DefaultHeightCm).HasPrecision(10, 2);
+            entity.HasIndex(x => x.Name).IsUnique();
+        });
+
+        modelBuilder.Entity<Vehicle>()
+            .HasOne(x => x.VehicleCategory)
+            .WithMany(c => c.Vehicles)
+            .HasForeignKey(x => x.VehicleCategoryId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<Vehicle>()
+            .HasOne(x => x.PrimaryDriver)
+            .WithOne(d => d.PrimaryVehicle)
+            .HasForeignKey<Vehicle>(x => x.PrimaryDriverId)
+            .OnDelete(DeleteBehavior.SetNull);
+
+        modelBuilder.Entity<Vehicle>()
+            .HasIndex(x => x.PrimaryDriverId)
+            .IsUnique();
+
+        modelBuilder.Entity<Driver>()
+            .Property(x => x.LicenseType)
+            .HasMaxLength(40)
+            .IsRequired();
+
+        modelBuilder.Entity<ComplianceRecord>(entity =>
+        {
+            entity.ToTable("ComplianceRecords");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.TrackingNumber).HasMaxLength(60).IsRequired();
+            entity.Property(x => x.ConsignorName).HasMaxLength(200);
+            entity.Property(x => x.ConsignorAddress).HasMaxLength(500);
+            entity.Property(x => x.ConsigneeName).HasMaxLength(200);
+            entity.Property(x => x.ConsigneeAddress).HasMaxLength(500);
+            entity.Property(x => x.Origin).HasMaxLength(250).IsRequired();
+            entity.Property(x => x.Destination).HasMaxLength(250).IsRequired();
+            entity.Property(x => x.DistanceKm).HasPrecision(10, 2);
+            entity.Property(x => x.ComplianceStatus).HasMaxLength(60).IsRequired();
+            entity.Property(x => x.EwayBillNumber).HasMaxLength(40);
+            entity.Property(x => x.TransporterId).HasMaxLength(60);
+            entity.Property(x => x.VehicleNumber).HasMaxLength(40);
+            entity.Property(x => x.DocumentNumber).HasMaxLength(60);
+            entity.Property(x => x.SupportingDocumentName).HasMaxLength(255);
+            entity.HasOne(x => x.Shipment).WithMany().HasForeignKey(x => x.ShipmentId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => x.ShipmentId).IsUnique();
+        });
+
+        modelBuilder.Entity<Invoice>(entity =>
+        {
+            entity.ToTable("Invoices");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.InvoiceNumber).HasMaxLength(60).IsRequired();
+            entity.Property(x => x.AmountInr).HasPrecision(14, 2);
+            entity.Property(x => x.Status).HasMaxLength(30).IsRequired();
+            entity.HasOne(x => x.Shipment).WithMany().HasForeignKey(x => x.ShipmentId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => x.InvoiceNumber).IsUnique();
+        });
+
+        modelBuilder.Entity<Payment>(entity =>
+        {
+            entity.ToTable("Payments");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.AmountInr).HasPrecision(14, 2);
+            entity.Property(x => x.PaymentMethod).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.TransactionReference).HasMaxLength(100).IsRequired();
+            entity.HasOne(x => x.Invoice).WithMany(i => i.Payments).HasForeignKey(x => x.InvoiceId).OnDelete(DeleteBehavior.Cascade);
+        });
     }
     
 }

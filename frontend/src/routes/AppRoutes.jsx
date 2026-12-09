@@ -1,4 +1,4 @@
-﻿import { Routes, Route, Navigate } from "react-router-dom";
+import { Routes, Route, Navigate } from "react-router-dom";
 import PredictiveIntelligencePage from "../pages/PredictiveIntelligencePage";
 import RoutesPage from "../pages/RoutesPage";
 import LiveTrackingPage from "../pages/LiveTrackingPage";
@@ -13,6 +13,7 @@ import NetworkIntelligencePage from "../pages/NetworkIntelligencePage";
 import LandingPage from "../pages/LandingPage";
 import LoginPage from "../pages/LoginPage";
 import SignupPage from "../pages/SignupPage";
+import DispatcherSignupPage from "../pages/DispatcherSignupPage";
 import NotFoundPage from "../pages/NotFoundPage";
 import UnauthorizedPage from "../pages/UnauthorizedPage";
 import CustomerPortalPage from "../pages/CustomerPortalPage";
@@ -56,6 +57,7 @@ function AppRoutes() {
             <Route path="/" element={<HomeRedirect />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/signup" element={<SignupPage />} />
+            <Route path="/signup/dispatcher" element={<DispatcherSignupPage />} />
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
             <Route element={<ProtectedRoute allowedRoles={["BookingCustomer"]} />}>

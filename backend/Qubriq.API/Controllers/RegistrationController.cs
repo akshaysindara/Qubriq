@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
@@ -88,6 +88,83 @@ public sealed class RegistrationController : ControllerBase
         return Created("/api/auth/login", new {
             message = pending ? "Registration received. Await administrator approval." : "Account created. You can now sign in.",
             userId = user.Id, accountType = type, requiresApproval = pending
+        });
+    }
+
+    [AllowAnonymous, HttpPost("register/dispatcher")]
+    public async Task<IActionResult> RegisterDispatcher([FromBody] DispatcherRegistrationRequest r, CancellationToken ct)
+    {
+        var name = r.FullName?.Trim() ?? "";
+        var email = r.Email?.Trim().ToLowerInvariant() ?? "";
+        var phone = r.PhoneNumber?.Trim() ?? "";
+
+        if (string.IsNullOrWhiteSpace(name) || name.Length > 150)
+            return BadRequest(new { message = "Full name is required and must not exceed 150 characters." });
+
+        try
+        {
+            if (!string.Equals(new System.Net.Mail.MailAddress(email).Address, email, StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { message = "Invalid email address." });
+        }
+        catch (FormatException)
+        {
+            return BadRequest(new { message = "Invalid email address." });
+        }
+
+        var digitsOnly = new string(phone.Where(char.IsDigit).ToArray());
+        if (digitsOnly.Length < 7 || digitsOnly.Length > 15)
+            return BadRequest(new { message = "A valid phone number (7-15 digits) is required." });
+
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        if (await _db.Users.AnyAsync(x => x.Email == email, ct))
+            return Conflict(new { message = "An account with this email already exists." });
+
+        var role = await _db.Roles.FirstOrDefaultAsync(x => x.Name == "OperationsDispatcher", ct);
+        if (role == null)
+            return StatusCode(500, new { message = "OperationsDispatcher role is missing." });
+
+        var now = DateTime.UtcNow;
+        var user = new User
+        {
+            FullName = name,
+            Email = email,
+            PhoneNumber = phone,
+            IsActive = false,
+            EmailVerified = false,
+            RequiresAdminApproval = true,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        };
+        user.PasswordHash = _hasher.HashPassword(user, r.Password);
+        _db.Users.Add(user);
+        await _db.SaveChangesAsync(ct);
+
+        _db.UserRoles.Add(new UserRole
+        {
+            UserId = user.Id,
+            RoleId = role.Id,
+            AssignedAtUtc = now
+        });
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            UserId = user.Id,
+            Action = "DISPATCHER_REGISTERED",
+            EntityType = "User",
+            EntityId = user.Id.ToString(),
+            Details = "Dispatcher registration submitted; awaiting Admin approval.",
+            CreatedAtUtc = now
+        });
+
+        await _db.SaveChangesAsync(ct);
+        await tx.CommitAsync(ct);
+
+        return Created("/api/auth/login", new
+        {
+            message = "Dispatcher registration submitted. An administrator must approve and activate your account before you can sign in.",
+            userId = user.Id,
+            accountType = "OperationsDispatcher",
+            requiresApproval = true
         });
     }
 }

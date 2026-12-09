@@ -1,4 +1,4 @@
-﻿namespace Qubriq.API.Models;
+namespace Qubriq.API.Models;
 
 public class Driver
 {
@@ -12,9 +12,15 @@ public class Driver
 
     public string LicenseNumber { get; set; } = string.Empty;
 
+    public string LicenseType { get; set; } = "LMV-Cargo";
+
+    public bool IsActive { get; set; } = true;
+
     public string Status { get; set; } = "Available";
 
     public User? User { get; set; }
+
+    public Vehicle? PrimaryVehicle { get; set; }
 
     public ICollection<ShipmentAssignment> Assignments { get; set; }
         = new List<ShipmentAssignment>();

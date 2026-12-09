@@ -21,6 +21,21 @@ const formatDateTime = (iso) => {
 
 export default function CompliancePage() {
     const [records, setRecords] = useState([]);
+    const [autoRecords, setAutoRecords] = useState([]);
+    const [editingRecord, setEditingRecord] = useState(null);
+    const [ewayForm, setEwayForm] = useState({
+        ewayBillNumber: "",
+        generatedAtUtc: "",
+        validUntilUtc: "",
+        consignorName: "",
+        consigneeName: "",
+        transporterId: "",
+        vehicleNumber: "",
+        documentNumber: "",
+        documentDateUtc: "",
+        distanceKm: "",
+        complianceStatus: "Registered"
+    });
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
@@ -38,8 +53,12 @@ export default function CompliancePage() {
         setLoading(true);
         setError("");
         try {
-            const data = await complianceService.getEwayBills();
+            const [data, autoList] = await Promise.all([
+                complianceService.getEwayBills(),
+                complianceService.getComplianceRecords().catch(() => [])
+            ]);
             setRecords(Array.isArray(data) ? data : []);
+            setAutoRecords(Array.isArray(autoList) ? autoList : []);
         } catch (err) {
             setError(err.message || "Unable to load E-Way Bill compliance register.");
         } finally {
@@ -554,6 +573,200 @@ export default function CompliancePage() {
                             </tbody>
                         </table>
                     </div>
+                )}
+            </div>
+
+            <div className="dashboard-card" style={{ marginTop: "20px", padding: "18px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "12px" }}>
+                    <div>
+                        <h2 style={{ margin: 0 }}>Automatic Compliance Register & External E-Way Bill Portal</h2>
+                        <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#475569" }}>
+                            Compliance records are auto-created on booking. Government portal authentication and registration are completed externally on the official NIC portal.
+                        </p>
+                    </div>
+                    <a
+                        href="https://ewaybillgst.gov.in/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="button-primary"
+                        style={{ textDecoration: "none" }}
+                    >
+                        Register / View E-Way Bill ↗
+                    </a>
+                </div>
+
+                <div className="activity-table-wrap">
+                    <table className="activity-table">
+                        <thead>
+                            <tr>
+                                <th>Tracking ID</th>
+                                <th>Consignor → Consignee</th>
+                                <th>Route</th>
+                                <th>E-Way Bill #</th>
+                                <th>Status</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {autoRecords.map((rec) => (
+                                <tr key={rec.id}>
+                                    <td><strong>{rec.trackingNumber}</strong></td>
+                                    <td>{rec.consignorName || "—"} → {rec.consigneeName || "—"}</td>
+                                    <td>{rec.origin} → {rec.destination}</td>
+                                    <td>{rec.ewayBillNumber || "Not registered"}</td>
+                                    <td>{rec.complianceStatus}</td>
+                                    <td style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                        <button
+                                            type="button"
+                                            className="button-secondary"
+                                            onClick={() => {
+                                                setEditingRecord(rec);
+                                                setEwayForm({
+                                                    ewayBillNumber: rec.ewayBillNumber || "",
+                                                    generatedAtUtc: rec.generatedAtUtc ? rec.generatedAtUtc.slice(0, 16) : "",
+                                                    validUntilUtc: rec.validUntilUtc ? rec.validUntilUtc.slice(0, 16) : "",
+                                                    consignorName: rec.consignorName || "",
+                                                    consigneeName: rec.consigneeName || "",
+                                                    transporterId: rec.transporterId || "",
+                                                    vehicleNumber: rec.vehicleNumber || "",
+                                                    documentNumber: rec.documentNumber || "",
+                                                    documentDateUtc: rec.documentDateUtc ? rec.documentDateUtc.slice(0, 10) : "",
+                                                    distanceKm: rec.distanceKm ?? "",
+                                                    complianceStatus: rec.complianceStatus || "Registered"
+                                                });
+                                            }}
+                                        >
+                                            Edit E-Way Bill
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="button-primary"
+                                            onClick={() => complianceService.downloadPdf(rec.id, rec.trackingNumber).catch((err) => setError(err.message))}
+                                        >
+                                            Download PDF
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                            {!autoRecords.length && (
+                                <tr>
+                                    <td colSpan="6" style={{ textAlign: "center", padding: "18px", color: "#64748b" }}>
+                                        No compliance records yet. Creating a booking automatically generates one.
+                                    </td>
+                                </tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+
+                {editingRecord && (
+                    <form
+                        style={{ marginTop: "16px", padding: "14px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #cbd5e1", display: "grid", gap: "10px" }}
+                        onSubmit={async (e) => {
+                            e.preventDefault();
+                            setSubmitting(true);
+                            setError("");
+                            setMessage("");
+                            try {
+                                await complianceService.updateComplianceEwayBill(editingRecord.id, {
+                                    ewayBillNumber: ewayForm.ewayBillNumber || null,
+                                    generatedAtUtc: ewayForm.generatedAtUtc ? new Date(ewayForm.generatedAtUtc).toISOString() : null,
+                                    validUntilUtc: ewayForm.validUntilUtc ? new Date(ewayForm.validUntilUtc).toISOString() : null,
+                                    consignorName: ewayForm.consignorName || null,
+                                    consigneeName: ewayForm.consigneeName || null,
+                                    transporterId: ewayForm.transporterId || null,
+                                    vehicleNumber: ewayForm.vehicleNumber || null,
+                                    documentNumber: ewayForm.documentNumber || null,
+                                    documentDateUtc: ewayForm.documentDateUtc ? new Date(ewayForm.documentDateUtc).toISOString() : null,
+                                    distanceKm: ewayForm.distanceKm ? Number(ewayForm.distanceKm) : null,
+                                    complianceStatus: ewayForm.complianceStatus
+                                });
+                                setMessage(`Updated compliance record for ${editingRecord.trackingNumber}.`);
+                                setEditingRecord(null);
+                                await load();
+                            } catch (err) {
+                                setError(err.message || "Failed to update compliance record.");
+                            } finally {
+                                setSubmitting(false);
+                            }
+                        }}
+                    >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                            <strong>Record E-Way Bill Details — {editingRecord.trackingNumber}</strong>
+                            <button type="button" className="button-secondary" onClick={() => setEditingRecord(null)}>Close</button>
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                E-Way Bill Number
+                                <input value={ewayForm.ewayBillNumber} onChange={(e) => setEwayForm({ ...ewayForm, ewayBillNumber: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Generation Date
+                                <input type="datetime-local" value={ewayForm.generatedAtUtc} onChange={(e) => setEwayForm({ ...ewayForm, generatedAtUtc: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Valid Until
+                                <input type="datetime-local" value={ewayForm.validUntilUtc} onChange={(e) => setEwayForm({ ...ewayForm, validUntilUtc: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Consignor
+                                <input value={ewayForm.consignorName} onChange={(e) => setEwayForm({ ...ewayForm, consignorName: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Consignee
+                                <input value={ewayForm.consigneeName} onChange={(e) => setEwayForm({ ...ewayForm, consigneeName: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Transporter ID
+                                <input value={ewayForm.transporterId} onChange={(e) => setEwayForm({ ...ewayForm, transporterId: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Vehicle Number
+                                <input value={ewayForm.vehicleNumber} onChange={(e) => setEwayForm({ ...ewayForm, vehicleNumber: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Document Number
+                                <input value={ewayForm.documentNumber} onChange={(e) => setEwayForm({ ...ewayForm, documentNumber: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Document Date
+                                <input type="date" value={ewayForm.documentDateUtc} onChange={(e) => setEwayForm({ ...ewayForm, documentDateUtc: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Distance (km)
+                                <input type="number" step="0.1" value={ewayForm.distanceKm} onChange={(e) => setEwayForm({ ...ewayForm, distanceKm: e.target.value })} />
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Status
+                                <select value={ewayForm.complianceStatus} onChange={(e) => setEwayForm({ ...ewayForm, complianceStatus: e.target.value })}>
+                                    <option value="Pending E-Way Bill">Pending E-Way Bill</option>
+                                    <option value="Registered">Registered</option>
+                                    <option value="Expired">Expired</option>
+                                </select>
+                            </label>
+                            <label style={{ display: "grid", gap: "4px", fontSize: "12.5px" }}>
+                                Supporting Document
+                                <input
+                                    type="file"
+                                    onChange={async (e) => {
+                                        const f = e.target.files?.[0];
+                                        if (!f) return;
+                                        try {
+                                            const up = await complianceService.uploadDocument(editingRecord.id, f);
+                                            setMessage(`Uploaded ${up.supportingDocumentName}.`);
+                                        } catch (err) {
+                                            setError(err.message);
+                                        }
+                                    }}
+                                />
+                            </label>
+                        </div>
+                        <div>
+                            <button type="submit" className="button-primary" disabled={submitting}>
+                                {submitting ? "Saving..." : "Save E-Way Bill Details"}
+                            </button>
+                        </div>
+                    </form>
                 )}
             </div>
         </section>

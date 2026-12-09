@@ -1,58 +1,97 @@
-﻿import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { fleetService } from "../services/fleetService";
-import { loadOptimizationService } from "../services/loadOptimizationService";
-import { evaluateCorridorMatch } from "../utils/corridorMatcher";
+import VehicleSelectionCards, { VehicleIllustration } from "../components/fleet/VehicleSelectionCards";
 import "../styles/dashboard.css";
-import "../styles/dispatcher.css";
 import "../styles/fleet-planning.css";
 
 const EMPTY_VEHICLE = {
     registrationNumber: "",
     vehicleType: "",
+    vehicleCategoryId: "",
     capacityKg: "",
     cargoLengthCm: "",
     cargoWidthCm: "",
     cargoHeightCm: ""
 };
 
-const EMPTY_DRIVER = { fullName: "", phone: "", licenseNumber: "" };
-const EMPTY_ASSIGNMENT = { shipmentId: "", driverId: "", vehicleId: "" };
+const EMPTY_DRIVER = { fullName: "", phone: "", licenseNumber: "", licenseType: "LMV-Cargo" };
 
 const formatNumber = (value) =>
     Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 1 });
 
-const vehicleVolume = (vehicle) => {
-    const { cargoLengthCm: l, cargoWidthCm: w, cargoHeightCm: h } = vehicle;
-    return l && w && h ? (Number(l) * Number(w) * Number(h)) / 1000000 : null;
-};
-
-const statusClass = (status) =>
-    String(status || "")
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-");
+const vehicleVolume = (v) =>
+    v.cargoLengthCm && v.cargoWidthCm && v.cargoHeightCm
+        ? (Number(v.cargoLengthCm) * Number(v.cargoWidthCm) * Number(v.cargoHeightCm)) / 1_000_000
+        : null;
 
 const getItemId = (item) =>
     item?.id ?? item?.Id ?? item?.shipmentId ?? item?.bookingId ?? "";
 
-function FleetPage() {
-    const navigate = useNavigate();
+function statusPillClass(status) {
+    const s = String(status || "").toLowerCase();
+    if (s === "available" || s === "released" || s === "completed") return "fp-pill-green";
+    if (s === "inuse" || s === "assigned" || s === "ontrip" || s === "active") return "fp-pill-blue";
+    if (s === "maintenance" || s === "under maintenance" || s === "onleave") return "fp-pill-amber";
+    return "fp-pill-red";
+}
+
+function displayVehicleStatus(status) {
+    if (status === "InUse" || status === "Assigned" || status === "OnTrip") return "Assigned";
+    if (status === "Maintenance" || status === "Under Maintenance") return "Maintenance";
+    if (status === "Inactive") return "Unavailable";
+    return status || "Available";
+}
+
+export default function FleetPage() {
+    const [tab, setTab] = useState("overview");
     const [vehicles, setVehicles] = useState([]);
     const [drivers, setDrivers] = useState([]);
     const [assignments, setAssignments] = useState([]);
-    const [activeLoadPlans, setActiveLoadPlans] = useState([]);
     const [shipments, setShipments] = useState([]);
-    const [tab, setTab] = useState("overview");
+    const [categories, setCategories] = useState([]);
+    const [categoriesLoading, setCategoriesLoading] = useState(false);
+
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
+
+    // Vehicle filters & modals
+    const [vehicleSearch, setVehicleSearch] = useState("");
+    const [vehicleCategoryFilter, setVehicleCategoryFilter] = useState("All");
+    const [vehicleStatusFilter, setVehicleStatusFilter] = useState("All");
+    const [showVehicleModal, setShowVehicleModal] = useState(false);
     const [editingVehicleId, setEditingVehicleId] = useState(null);
     const [vehicleForm, setVehicleForm] = useState(EMPTY_VEHICLE);
+    const [detailVehicle, setDetailVehicle] = useState(null);
+    const [driverAssignModalVehicle, setDriverAssignModalVehicle] = useState(null);
+    const [selectedPrimaryDriverId, setSelectedPrimaryDriverId] = useState("");
+
+    // Driver modals
+    const [showDriverModal, setShowDriverModal] = useState(false);
     const [driverForm, setDriverForm] = useState(EMPTY_DRIVER);
-    const [assignmentForm, setAssignmentForm] = useState(EMPTY_ASSIGNMENT);
-    const [vehicleSearch, setVehicleSearch] = useState("");
-    const [vehicleStatus, setVehicleStatus] = useState("All");
+    const [detailDriver, setDetailDriver] = useState(null);
+    const [vehicleAssignModalDriver, setVehicleAssignModalDriver] = useState(null);
+    const [selectedAssignVehicleId, setSelectedAssignVehicleId] = useState("");
+
+    // Assignment workflow
+    const [assignmentForm, setAssignmentForm] = useState({ shipmentId: "", vehicleId: "", driverId: "" });
+    const [selectedCategoryId, setSelectedCategoryId] = useState("");
+    const [selectableVehicles, setSelectableVehicles] = useState([]);
+    const [vehiclesLoading, setVehiclesLoading] = useState(false);
+    const [driverMatch, setDriverMatch] = useState(null);
+
+    const loadCategories = useCallback(async (shipmentId) => {
+        setCategoriesLoading(true);
+        try {
+            const list = await fleetService.getCategories(shipmentId);
+            setCategories(Array.isArray(list) ? list : []);
+        } catch {
+            setCategories([]);
+        } finally {
+            setCategoriesLoading(false);
+        }
+    }, []);
 
     const load = useCallback(async () => {
         setLoading(true);
@@ -61,165 +100,72 @@ function FleetPage() {
             fleetService.getVehicles(),
             fleetService.getDrivers(),
             fleetService.getAssignments(),
-            fleetService.getShipments(),
-            loadOptimizationService.getAssignedShipments()
+            fleetService.getShipments()
         ]);
 
         if (results[0].status === "fulfilled") setVehicles(results[0].value || []);
         if (results[1].status === "fulfilled") setDrivers(results[1].value || []);
         if (results[2].status === "fulfilled") setAssignments(results[2].value || []);
         if (results[3].status === "fulfilled") setShipments(results[3].value || []);
-        if (results[4].status === "fulfilled") {
-            setActiveLoadPlans(Array.isArray(results[4].value) ? results[4].value : []);
-        }
 
-        const failed = results.slice(0, 4).find((result) => result.status === "rejected");
-        if (failed) {
-            setError(failed.reason?.message || "Some fleet information could not be loaded.");
-        }
+        const failed = results.find((r) => r.status === "rejected");
+        if (failed) setError(failed.reason?.message || "Some fleet data could not be loaded.");
+
+        await loadCategories(assignmentForm.shipmentId);
         setLoading(false);
-    }, []);
+    }, [loadCategories, assignmentForm.shipmentId]);
 
     useEffect(() => {
         load();
     }, [load]);
 
+    const availableVehiclesCount = useMemo(
+        () => vehicles.filter((v) => v.status === "Available").length,
+        [vehicles]
+    );
+    const assignedVehicles = useMemo(
+        () => vehicles.filter((v) => v.status === "InUse" || v.status === "Assigned" || v.status === "OnTrip"),
+        [vehicles]
+    );
+    const availableDriversCount = useMemo(
+        () => drivers.filter((d) => d.status === "Available" && d.isActive !== false).length,
+        [drivers]
+    );
+
     const unallocatedShipments = useMemo(() => {
-        const assignedSet = new Set(
-            assignments.map((a) => String(a.trackingNumber || "").trim())
+        const activeTracking = new Set(
+            assignments.filter((a) => a.status === "Active").map((a) => String(a.trackingNumber || "").trim())
         );
-        return shipments.filter((item) => {
-            const code = String(item.trackingNumber || item.bookingId || "").trim();
-            return (
-                String(item.status || "").toLowerCase() === "confirmed" &&
-                !assignedSet.has(code)
-            );
+        return shipments.filter((s) => {
+            const code = String(s.trackingNumber || s.bookingId || "").trim();
+            return String(s.status || "").toLowerCase() === "confirmed" && !activeTracking.has(code);
         });
     }, [shipments, assignments]);
 
-    const selectedShipment = unallocatedShipments.find(
-        (item) => String(getItemId(item)) === String(assignmentForm.shipmentId)
+    const selectedShipment = useMemo(
+        () => unallocatedShipments.find((s) => String(getItemId(s)) === String(assignmentForm.shipmentId)) || null,
+        [unallocatedShipments, assignmentForm.shipmentId]
     );
 
-    const selectedWeight =
-        selectedShipment?.weightKg ??
-        selectedShipment?.totalWeightKg ??
-        selectedShipment?.weight ??
-        null;
-
-    // Only treat primary assignments with Status === "Active" as locking a driver/vehicle
-    const activeAssignments = useMemo(
-        () =>
-            assignments.filter(
-                (item) => !item.isConsolidated && String(item.status || "") === "Active"
-            ),
-        [assignments]
-    );
-
-    const assignedVehicleRegs = useMemo(
-        () => new Set(activeAssignments.map((a) => String(a.vehicle || "").trim())),
-        [activeAssignments]
-    );
-
-    const assignedDriverNames = useMemo(
-        () => new Set(activeAssignments.map((a) => String(a.driver || "").trim())),
-        [activeAssignments]
-    );
-
-    const availableVehicles = vehicles.filter(
-        (item) =>
-            item.status === "Available" &&
-            !assignedVehicleRegs.has(String(item.registrationNumber || "").trim())
-    );
-
-    const availableDrivers = drivers.filter(
-        (item) =>
-            item.status === "Available" &&
-            !assignedDriverNames.has(String(item.fullName || "").trim())
-    );
-
-    const eligibleVehicles =
-        selectedWeight != null
-            ? availableVehicles.filter(
-                  (item) => Number(item.capacityKg || 0) >= Number(selectedWeight)
-              )
-            : availableVehicles;
-
-    const totalPayload = vehicles.reduce(
-        (sum, item) => sum + Number(item.capacityKg || 0),
-        0
-    );
-    const totalVolume = vehicles.reduce(
-        (sum, item) => sum + (vehicleVolume(item) || 0),
-        0
-    );
-
-    const driverByVehicleReg = useMemo(() => {
-        const map = {};
-        activeAssignments.forEach((a) => {
-            if (a.vehicle && a.driver) map[a.vehicle] = a.driver;
+    const filteredVehicles = useMemo(() => {
+        const term = vehicleSearch.trim().toLowerCase();
+        return vehicles.filter((v) => {
+            const matchSearch =
+                !term ||
+                `${v.registrationNumber} ${v.categoryName || ""} ${v.vehicleType}`.toLowerCase().includes(term);
+            const matchCat =
+                vehicleCategoryFilter === "All" ||
+                String(v.vehicleCategoryId || "") === vehicleCategoryFilter;
+            const matchStatus =
+                vehicleStatusFilter === "All" ||
+                v.status === vehicleStatusFilter ||
+                (vehicleStatusFilter === "Assigned" && (v.status === "InUse" || v.status === "Assigned" || v.status === "OnTrip"));
+            return matchSearch && matchCat && matchStatus;
         });
-        return map;
-    }, [activeAssignments]);
+    }, [vehicles, vehicleSearch, vehicleCategoryFilter, vehicleStatusFilter]);
 
-    const lockedVehicleRegs = useMemo(() => {
-        const set = new Set();
-        activeAssignments.forEach((a) => {
-            if (a.isInTransit && a.vehicle) set.add(a.vehicle);
-        });
-        return set;
-    }, [activeAssignments]);
-
-    const matchingAssignedVehicles = useMemo(() => {
-        if (!selectedShipment) return [];
-        const shipOrigin = selectedShipment.origin || selectedShipment.pickupLocation || "";
-        const shipDest = selectedShipment.destination || selectedShipment.deliveryLocation || "";
-        const selectedTracking =
-            selectedShipment.trackingNumber || selectedShipment.bookingId || "";
-        if (!shipDest) return [];
-
-        return activeLoadPlans
-            .filter(
-                (plan) =>
-                    plan.trackingNumber !== selectedTracking &&
-                    !lockedVehicleRegs.has(plan.registrationNumber)
-            )
-            .map((plan) => ({
-                plan,
-                driverName:
-                    plan.driverName ||
-                    driverByVehicleReg[plan.registrationNumber] ||
-                    "Assigned Driver",
-                match: evaluateCorridorMatch(
-                    plan.origin,
-                    plan.destination,
-                    shipOrigin,
-                    shipDest
-                )
-            }))
-            .filter((x) => x.match.matched)
-            .sort((a, b) => a.match.detourKm - b.match.detourKm);
-    }, [selectedShipment, activeLoadPlans, driverByVehicleReg, lockedVehicleRegs]);
-
-    const filteredVehicles = useMemo(
-        () =>
-            vehicles.filter((item) => {
-                const term = vehicleSearch.trim().toLowerCase();
-                const matchesSearch =
-                    !term ||
-                    `${item.registrationNumber} ${item.vehicleType}`
-                        .toLowerCase()
-                        .includes(term);
-                return (
-                    matchesSearch &&
-                    (vehicleStatus === "All" || item.status === vehicleStatus)
-                );
-            }),
-        [vehicles, vehicleSearch, vehicleStatus]
-    );
-
-    async function submitVehicle(event) {
-        event.preventDefault();
+    async function submitVehicle(e) {
+        e.preventDefault();
         setSaving(true);
         setError("");
         setMessage("");
@@ -227,6 +173,7 @@ function FleetPage() {
             const payload = {
                 registrationNumber: vehicleForm.registrationNumber.trim(),
                 vehicleType: vehicleForm.vehicleType.trim(),
+                vehicleCategoryId: vehicleForm.vehicleCategoryId ? Number(vehicleForm.vehicleCategoryId) : null,
                 capacityKg: Number(vehicleForm.capacityKg),
                 cargoLengthCm: Number(vehicleForm.cargoLengthCm),
                 cargoWidthCm: Number(vehicleForm.cargoWidthCm),
@@ -234,13 +181,14 @@ function FleetPage() {
             };
             if (editingVehicleId) {
                 await fleetService.updateVehicle(editingVehicleId, payload);
-                setMessage("Vehicle details updated.");
+                setMessage("Vehicle updated.");
             } else {
                 await fleetService.createVehicle(payload);
-                setMessage("Vehicle added to fleet.");
+                setMessage("Vehicle registered.");
             }
-            setVehicleForm(EMPTY_VEHICLE);
+            setShowVehicleModal(false);
             setEditingVehicleId(null);
+            setVehicleForm(EMPTY_VEHICLE);
             await load();
         } catch (err) {
             setError(err.message || "Unable to save vehicle.");
@@ -249,58 +197,56 @@ function FleetPage() {
         }
     }
 
-    function editVehicle(item) {
-        setEditingVehicleId(item.id);
-        setVehicleForm({
-            registrationNumber: item.registrationNumber || "",
-            vehicleType: item.vehicleType || "",
-            capacityKg: item.capacityKg ?? "",
-            cargoLengthCm: item.cargoLengthCm ?? "",
-            cargoWidthCm: item.cargoWidthCm ?? "",
-            cargoHeightCm: item.cargoHeightCm ?? ""
-        });
-        setTab("vehicles");
-        setError("");
-        setMessage("");
-    }
-
-    function cancelVehicleEdit() {
-        setEditingVehicleId(null);
-        setVehicleForm(EMPTY_VEHICLE);
-    }
-
-    async function submitDriver(event) {
-        event.preventDefault();
+    async function submitDriver(e) {
+        e.preventDefault();
         setSaving(true);
         setError("");
         setMessage("");
         try {
             await fleetService.createDriver(driverForm);
             setDriverForm(EMPTY_DRIVER);
-            setMessage("Driver added to fleet.");
+            setShowDriverModal(false);
+            setMessage("Driver registered.");
             await load();
         } catch (err) {
-            setError(err.message || "Unable to add driver.");
+            setError(err.message || "Unable to register driver.");
         } finally {
             setSaving(false);
         }
     }
 
-    async function submitAssignment(event) {
-        event.preventDefault();
+    async function handlePrimaryDriverSave(vehicleId, driverId) {
         setSaving(true);
         setError("");
         setMessage("");
         try {
-            const numericShipmentId = Number(
-                selectedShipment?.id ?? selectedShipment?.Id ?? assignmentForm.shipmentId
-            );
-            await fleetService.createAssignment({
-                shipmentId: numericShipmentId,
-                driverId: Number(assignmentForm.driverId),
-                vehicleId: Number(assignmentForm.vehicleId)
+            const res = await fleetService.assignPrimaryDriver(vehicleId, driverId);
+            setMessage(res.message || "Vehicle driver updated.");
+            setDriverAssignModalVehicle(null);
+            setVehicleAssignModalDriver(null);
+            await load();
+        } catch (err) {
+            setError(err.message || "Unable to update vehicle driver.");
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    async function submitAssignment(e) {
+        e.preventDefault();
+        setSaving(true);
+        setError("");
+        setMessage("");
+        try {
+            await fleetService.autoAssign({
+                shipmentId: Number(assignmentForm.shipmentId),
+                vehicleId: Number(assignmentForm.vehicleId),
+                driverId: assignmentForm.driverId ? Number(assignmentForm.driverId) : null
             });
-            setAssignmentForm(EMPTY_ASSIGNMENT);
+            setAssignmentForm({ shipmentId: "", vehicleId: "", driverId: "" });
+            setSelectedCategoryId("");
+            setSelectableVehicles([]);
+            setDriverMatch(null);
             setMessage("Shipment assigned successfully.");
             await load();
         } catch (err) {
@@ -310,1003 +256,782 @@ function FleetPage() {
         }
     }
 
-    async function changeStatus(type, item, status) {
-        setError("");
-        setMessage("");
-        try {
-            if (type === "vehicle") {
-                await fleetService.updateVehicleStatus(item.id, status);
-            } else {
-                await fleetService.updateDriverStatus(item.id, status);
-            }
-            setMessage(
-                `${
-                    type === "vehicle" ? item.registrationNumber : item.fullName
-                } status updated.`
-            );
-            await load();
-        } catch (err) {
-            setError(err.message || "Unable to update status.");
-        }
-    }
-
-    async function consolidateIntoExistingVehicle(plan, shipment) {
-        const rawId = shipment?.id ?? shipment?.Id ?? assignmentForm.shipmentId;
-        const parsedId = Number(rawId);
-        const consolidatedId = Number.isFinite(parsedId) && parsedId > 0 ? parsedId : null;
-        const trackingNumber =
-            shipment?.trackingNumber ||
-            shipment?.bookingId ||
-            (typeof rawId === "string" && rawId.startsWith("QBR-") ? rawId : "");
-
+    async function handleReleaseAssignment(assignmentId) {
         setSaving(true);
         setError("");
         setMessage("");
         try {
-            await fleetService.consolidate({
-                primaryShipmentId: Number(plan.shipmentId),
-                vehicleId: Number(plan.vehicleId),
-                consolidatedShipmentId: consolidatedId,
-                consolidatedTrackingNumber: trackingNumber
-            });
-            setAssignmentForm(EMPTY_ASSIGNMENT);
+            await fleetService.releaseAssignment(assignmentId);
+            setMessage("Assignment released. Vehicle and driver returned to Available.");
             await load();
-            navigate("/app/load-optimization", {
-                state: {
-                    preselectAssignmentKey: `${plan.shipmentId}:${plan.vehicleId}`,
-                    consolidateBookingId: trackingNumber
-                }
-            });
         } catch (err) {
-            setError(err.message || "Unable to consolidate shipment onto vehicle.");
+            setError(err.message || "Unable to release assignment.");
         } finally {
             setSaving(false);
         }
     }
 
-    const tabs = [
-        { id: "overview", label: "Overview" },
-        { id: "vehicles", label: "Vehicles", count: vehicles.length },
-        { id: "drivers", label: "Drivers", count: drivers.length },
-        { id: "assignments", label: "Assignments", count: assignments.length }
-    ];
-
     return (
-        <section className="module-page fleet-planning-page">
-            <header className="fleet-page-header">
+        <section className="module-page fp-page">
+            <header className="fp-header">
                 <div>
-                    <span className="fleet-eyebrow">OPERATIONS / RESOURCE MANAGEMENT</span>
-                    <h1>Fleet & Capacity Planning</h1>
-                    <p>
-                        Track vehicle availability, understand carrying capacity and allocate
-                        resources to confirmed shipments.
-                    </p>
+                    <h1>Fleet &amp; Capacity Planning</h1>
+                    <p>Monitor fleet availability, manage vehicles &amp; drivers, and assign shipments.</p>
                 </div>
-                <div className="fleet-header-actions">
-                    <button
-                        className="button-secondary"
-                        type="button"
-                        onClick={load}
-                        disabled={loading}
-                    >
-                        <span aria-hidden="true">↻</span> Refresh
-                    </button>
-                    <button
-                        className="button-primary"
-                        type="button"
-                        onClick={() => {
-                            setTab("vehicles");
-                            setEditingVehicleId(null);
-                            setVehicleForm(EMPTY_VEHICLE);
-                        }}
-                    >
-                        + Add vehicle
-                    </button>
-                </div>
+                <button type="button" className="button-secondary" onClick={load} disabled={loading}>
+                    ↻ Refresh
+                </button>
             </header>
 
-            <nav className="fleet-tabs" aria-label="Fleet sections">
-                {tabs.map((item) => (
+            <nav className="fp-tabs" aria-label="Fleet sections">
+                {[
+                    ["overview", "Overview"],
+                    ["vehicles", "Vehicles"],
+                    ["drivers-assignments", "Drivers & Assignments"]
+                ].map(([id, label]) => (
                     <button
-                        key={item.id}
+                        key={id}
                         type="button"
-                        className={tab === item.id ? "active" : ""}
-                        onClick={() => setTab(item.id)}
+                        className={tab === id ? "active" : ""}
+                        onClick={() => setTab(id)}
                     >
-                        {item.label}
-                        {item.count !== undefined && <span>{item.count}</span>}
+                        {label}
                     </button>
                 ))}
             </nav>
 
-            {error && (
-                <div className="dispatcher-error" role="alert">
-                    {error}
-                </div>
-            )}
-            {message && (
-                <div className="dispatcher-success" role="status">
-                    {message}
-                </div>
-            )}
+            {error && <div className="bk-alert bk-alert-error" role="alert">{error}</div>}
+            {message && <div className="bk-alert bk-alert-success" role="status">{message}</div>}
 
             {loading ? (
-                <div className="fleet-loading">Loading fleet information…</div>
+                <div className="fp-panel">Loading fleet data…</div>
             ) : (
                 <>
                     {tab === "overview" && (
-                        <>
-                            <div className="fleet-metric-grid">
-                                <article className="fleet-metric-card">
-                                    <span className="fleet-metric-icon">▣</span>
-                                    <div>
-                                        <small>Total vehicles</small>
-                                        <strong>{vehicles.length}</strong>
-                                        <p>Registered fleet</p>
-                                    </div>
-                                </article>
-                                <article className="fleet-metric-card">
-                                    <span className="fleet-metric-icon available">✓</span>
-                                    <div>
-                                        <small>Available vehicles</small>
-                                        <strong>{availableVehicles.length}</strong>
-                                        <p>Ready for allocation</p>
-                                    </div>
-                                </article>
-                                <article className="fleet-metric-card">
-                                    <span className="fleet-metric-icon">↗</span>
-                                    <div>
-                                        <small>Active assignments</small>
-                                        <strong>{activeAssignments.length}</strong>
-                                        <p>Currently allocated</p>
-                                    </div>
-                                </article>
-                                <article className="fleet-metric-card">
-                                    <span className="fleet-metric-icon">◫</span>
-                                    <div>
-                                        <small>Registered payload</small>
-                                        <strong>
-                                            {formatNumber(totalPayload)} <em>kg</em>
-                                        </strong>
-                                        <p>Combined rated capacity</p>
-                                    </div>
-                                </article>
+                        <div className="fp-stack">
+                            <div className="fp-metrics">
+                                <div className="fp-metric"><span>Total Vehicles</span><strong>{vehicles.length}</strong></div>
+                                <div className="fp-metric"><span>Available Vehicles</span><strong>{availableVehiclesCount}</strong></div>
+                                <div className="fp-metric"><span>Assigned Vehicles</span><strong>{assignedVehicles.length}</strong></div>
+                                <div className="fp-metric"><span>Available Drivers</span><strong>{availableDriversCount}</strong></div>
                             </div>
 
-                            <div className="fleet-overview-grid">
-                                <section className="fleet-panel">
-                                    <div className="fleet-panel-heading">
-                                        <div>
-                                            <h2>Fleet availability</h2>
-                                            <p>Current status of registered vehicles</p>
-                                        </div>
-                                        <button
-                                            className="fleet-text-button"
-                                            onClick={() => setTab("vehicles")}
-                                        >
-                                            View vehicles →
-                                        </button>
-                                    </div>
-                                    <div className="fleet-status-list">
-                                        {["Available", "Assigned", "OnTrip", "Maintenance", "Inactive"].map(
-                                            (status) => {
-                                                const count = vehicles.filter(
-                                                    (item) => item.status === status
-                                                ).length;
-                                                const percent = vehicles.length
-                                                    ? (count / vehicles.length) * 100
-                                                    : 0;
-                                                return (
-                                                    <div className="fleet-status-row" key={status}>
-                                                        <div className="fleet-status-label">
-                                                            <span
-                                                                className={`fleet-status-dot ${statusClass(
-                                                                    status
-                                                                )}`}
-                                                            />
-                                                            {status === "OnTrip"
-                                                                ? "On trip"
-                                                                : status}
-                                                            <strong>{count}</strong>
-                                                        </div>
-                                                        <div className="fleet-progress">
-                                                            <span
-                                                                className={statusClass(status)}
-                                                                style={{ width: `${percent}%` }}
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                );
-                                            }
-                                        )}
-                                    </div>
-                                    <div className="fleet-availability-foot">
-                                        <strong>{availableVehicles.length}</strong> of{" "}
-                                        {vehicles.length} vehicles are ready to be assigned
-                                    </div>
-                                </section>
-
-                                <section className="fleet-panel">
-                                    <div className="fleet-panel-heading">
-                                        <div>
-                                            <h2>Capacity snapshot</h2>
-                                            <p>Combined registered vehicle capacity</p>
-                                        </div>
-                                    </div>
-                                    <div className="fleet-capacity-summary">
-                                        <div>
-                                            <span>Payload capacity</span>
-                                            <strong>{formatNumber(totalPayload)} kg</strong>
-                                        </div>
-                                        <div>
-                                            <span>Estimated cargo volume</span>
-                                            <strong>{formatNumber(totalVolume)} m³</strong>
-                                        </div>
-                                    </div>
-                                    <div className="fleet-capacity-note">
-                                        Capacity figures describe registered vehicle specifications.
-                                        Actual available space depends on existing cargo and loading
-                                        constraints.
-                                    </div>
-                                    <button
-                                        className="fleet-outline-action"
-                                        onClick={() => setTab("assignments")}
-                                    >
-                                        Plan a shipment assignment <span>→</span>
-                                    </button>
-                                </section>
-                            </div>
-
-                            <section className="fleet-panel">
-                                <div className="fleet-panel-heading">
-                                    <div>
-                                        <h2>Vehicles at a glance</h2>
-                                        <p>Quick view of fleet readiness and carrying limits</p>
-                                    </div>
-                                    <button
-                                        className="fleet-text-button"
-                                        onClick={() => setTab("vehicles")}
-                                    >
-                                        Manage fleet →
-                                    </button>
+                            <section className="fp-panel">
+                                <h2>Vehicle Availability Summary</h2>
+                                <div className="fp-table-wrap">
+                                    <table className="fp-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Category</th>
+                                                <th>Total</th>
+                                                <th>Available</th>
+                                                <th>Assigned</th>
+                                                <th>Maintenance</th>
+                                                <th>Status</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {categories.map((c) => (
+                                                <tr key={c.id}>
+                                                    <td><strong>{c.name}</strong></td>
+                                                    <td>{c.totalVehiclesCount}</td>
+                                                    <td>{c.availableVehiclesCount}</td>
+                                                    <td>{c.assignedVehiclesCount}</td>
+                                                    <td>{c.maintenanceVehiclesCount}</td>
+                                                    <td>
+                                                        <span className={`fp-pill ${statusPillClass(c.statusLabel)}`}>
+                                                            {c.statusLabel}
+                                                        </span>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
                                 </div>
-                                {vehicles.length ? (
-                                    <div className="fleet-vehicle-grid">
-                                        {vehicles.slice(0, 4).map((item) => (
-                                            <article className="fleet-vehicle-card" key={item.id}>
-                                                <div className="fleet-vehicle-card-top">
-                                                    <span className="fleet-vehicle-symbol">▰</span>
-                                                    <span
-                                                        className={`fleet-status-pill ${statusClass(
-                                                            item.status
-                                                        )}`}
-                                                    >
-                                                        {item.status}
-                                                    </span>
-                                                </div>
-                                                <strong>{item.registrationNumber}</strong>
-                                                <span className="fleet-vehicle-type">
-                                                    {item.vehicleType}
-                                                </span>
-                                                <div className="fleet-vehicle-specs">
-                                                    <span>
-                                                        <b>{formatNumber(item.capacityKg)}</b> kg
-                                                        payload
-                                                    </span>
-                                                    <span>
-                                                        <b>
-                                                            {vehicleVolume(item) === null
-                                                                ? "—"
-                                                                : formatNumber(vehicleVolume(item))}
-                                                        </b>{" "}
-                                                        m³ cargo space
-                                                    </span>
-                                                </div>
-                                                <button
-                                                    className="fleet-text-button"
-                                                    onClick={() => editVehicle(item)}
-                                                >
-                                                    Edit vehicle →
-                                                </button>
-                                            </article>
-                                        ))}
-                                    </div>
-                                ) : (
-                                    <div className="fleet-empty">
-                                        No vehicles have been added yet. Add your first vehicle to
-                                        start planning capacity.
-                                    </div>
-                                )}
                             </section>
-                        </>
+
+                            <div className="fp-two-col">
+                                <section className="fp-panel">
+                                    <h2>Recent Vehicle Assignments</h2>
+                                    <div className="fp-table-wrap">
+                                        <table className="fp-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>Tracking #</th>
+                                                    <th>Vehicle</th>
+                                                    <th>Driver</th>
+                                                    <th>Status</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {assignments.slice(0, 6).map((a) => (
+                                                    <tr key={a.id}>
+                                                        <td><strong>{a.trackingNumber}</strong></td>
+                                                        <td>{a.vehicle}</td>
+                                                        <td>{a.driver}</td>
+                                                        <td>
+                                                            <span className={`fp-pill ${statusPillClass(a.status)}`}>{a.status}</span>
+                                                        </td>
+                                                    </tr>
+                                                ))}
+                                                {!assignments.length && (
+                                                    <tr><td colSpan="4" className="fp-muted">No assignments recorded yet.</td></tr>
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </section>
+
+                                <section className="fp-panel">
+                                    <h2>Vehicles Currently on Trips</h2>
+                                    <div className="fp-table-wrap">
+                                        <table className="fp-table">
+                                            <thead>
+                                                <tr>
+                                                    <th>Vehicle</th>
+                                                    <th>Category</th>
+                                                    <th>Driver</th>
+                                                    <th>Shipment</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {assignedVehicles.map((v) => (
+                                                    <tr key={v.id}>
+                                                        <td><strong>{v.registrationNumber}</strong></td>
+                                                        <td>{v.categoryName || v.vehicleType}</td>
+                                                        <td>{v.activeAssignment?.driverName || v.primaryDriver?.fullName || "—"}</td>
+                                                        <td>{v.activeAssignment?.trackingNumber || "—"}</td>
+                                                    </tr>
+                                                ))}
+                                                {!assignedVehicles.length && (
+                                                    <tr><td colSpan="4" className="fp-muted">No vehicles are currently on trips.</td></tr>
+                                                )}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </section>
+                            </div>
+                        </div>
                     )}
 
                     {tab === "vehicles" && (
-                        <>
-                            <section className="fleet-panel fleet-form-panel">
-                                <div className="fleet-panel-heading">
-                                    <div>
-                                        <h2>
-                                            {editingVehicleId
-                                                ? "Update vehicle details"
-                                                : "Register a vehicle"}
-                                        </h2>
-                                        <p>
-                                            Enter payload limit and internal cargo dimensions to
-                                            make the vehicle usable for capacity planning.
-                                        </p>
-                                    </div>
-                                    {editingVehicleId && (
-                                        <button
-                                            className="fleet-text-button"
-                                            type="button"
-                                            onClick={cancelVehicleEdit}
-                                        >
-                                            Cancel edit
-                                        </button>
-                                    )}
+                        <div className="fp-stack">
+                            <div className="fp-toolbar">
+                                <h2>Fleet Vehicles</h2>
+                                <div className="fp-filters">
+                                    <input
+                                        aria-label="Search vehicles"
+                                        placeholder="Search registration…"
+                                        value={vehicleSearch}
+                                        onChange={(e) => setVehicleSearch(e.target.value)}
+                                    />
+                                    <select
+                                        aria-label="Category filter"
+                                        value={vehicleCategoryFilter}
+                                        onChange={(e) => setVehicleCategoryFilter(e.target.value)}
+                                    >
+                                        <option value="All">All Categories</option>
+                                        {categories.map((c) => (
+                                            <option key={c.id} value={String(c.id)}>{c.name}</option>
+                                        ))}
+                                    </select>
+                                    <select
+                                        aria-label="Availability filter"
+                                        value={vehicleStatusFilter}
+                                        onChange={(e) => setVehicleStatusFilter(e.target.value)}
+                                    >
+                                        <option value="All">All Statuses</option>
+                                        <option value="Available">Available</option>
+                                        <option value="Assigned">Assigned</option>
+                                        <option value="Maintenance">Maintenance</option>
+                                        <option value="Inactive">Unavailable</option>
+                                    </select>
+                                    <button
+                                        type="button"
+                                        className="button-primary"
+                                        onClick={() => {
+                                            setEditingVehicleId(null);
+                                            setVehicleForm(EMPTY_VEHICLE);
+                                            setShowVehicleModal(true);
+                                        }}
+                                    >
+                                        + Add Vehicle
+                                    </button>
                                 </div>
-                                <form onSubmit={submitVehicle} className="fleet-form">
-                                    <div className="fleet-form-grid">
-                                        <label>
-                                            Registration number
-                                            <input
-                                                required
-                                                maxLength="30"
-                                                placeholder="e.g. TN 01 AB 1234"
-                                                value={vehicleForm.registrationNumber}
-                                                onChange={(e) =>
-                                                    setVehicleForm({
-                                                        ...vehicleForm,
-                                                        registrationNumber: e.target.value
-                                                    })
+                            </div>
+
+                            {!filteredVehicles.length ? (
+                                <div className="fp-panel fp-muted">No vehicles match the current filters.</div>
+                            ) : (
+                                <div className="fp-veh-grid">
+                                    {filteredVehicles.map((v) => {
+                                        const vol = v.availableVolumeM3 ?? vehicleVolume(v);
+                                        const dims = v.cargoLengthCm && v.cargoWidthCm && v.cargoHeightCm
+                                            ? `${v.cargoLengthCm} × ${v.cargoWidthCm} × ${v.cargoHeightCm} cm`
+                                            : "—";
+                                        return (
+                                            <article key={v.id} className="fp-veh-card">
+                                                <div className="fp-veh-card-top">
+                                                    <div className="fp-veh-title-row">
+                                                        <VehicleIllustration categoryName={v.categoryName || v.vehicleType} />
+                                                        <div>
+                                                            <strong>{v.registrationNumber}</strong>
+                                                            <small>{v.categoryName || v.vehicleType}</small>
+                                                        </div>
+                                                    </div>
+                                                    <span className={`fp-pill ${statusPillClass(v.status)}`}>
+                                                        {displayVehicleStatus(v.status)}
+                                                    </span>
+                                                </div>
+
+                                                <div className="fp-veh-specs">
+                                                    <span>Payload: <strong>{formatNumber(v.capacityKg)} kg</strong></span>
+                                                    <span>Volume: <strong>{vol != null ? `${formatNumber(vol)} m³` : "—"}</strong></span>
+                                                    <span>Dimensions: <strong>{dims}</strong></span>
+                                                    <span>Driver: <strong>{v.primaryDriver?.fullName || "Unassigned"}</strong></span>
+                                                </div>
+
+                                                <div className="fp-veh-actions">
+                                                    <button type="button" className="button-secondary" onClick={() => setDetailVehicle(v)}>
+                                                        View Details
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="button-secondary"
+                                                        disabled={Boolean(v.activeAssignment)}
+                                                        onClick={() => {
+                                                            setDriverAssignModalVehicle(v);
+                                                            setSelectedPrimaryDriverId(v.primaryDriverId ? String(v.primaryDriverId) : "");
+                                                        }}
+                                                    >
+                                                        {v.primaryDriver ? "Change Driver" : "Assign Driver"}
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        className="button-secondary"
+                                                        onClick={() => {
+                                                            setEditingVehicleId(v.id);
+                                                            setVehicleForm({
+                                                                registrationNumber: v.registrationNumber || "",
+                                                                vehicleType: v.vehicleType || "",
+                                                                vehicleCategoryId: v.vehicleCategoryId ? String(v.vehicleCategoryId) : "",
+                                                                capacityKg: v.capacityKg ?? "",
+                                                                cargoLengthCm: v.cargoLengthCm ?? "",
+                                                                cargoWidthCm: v.cargoWidthCm ?? "",
+                                                                cargoHeightCm: v.cargoHeightCm ?? ""
+                                                            });
+                                                            setShowVehicleModal(true);
+                                                        }}
+                                                    >
+                                                        Edit
+                                                    </button>
+                                                </div>
+                                            </article>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {tab === "drivers-assignments" && (
+                        <div className="fp-stack">
+                            <section className="fp-panel">
+                                <h2>Assign Vehicle to Shipment</h2>
+                                <form onSubmit={submitAssignment} className="fp-assign-form">
+                                    <div className="fp-step-block">
+                                        <div className="fp-step-head">
+                                            <span>Step 1 · Select Confirmed Shipment</span>
+                                        </div>
+                                        <select
+                                            required
+                                            value={assignmentForm.shipmentId}
+                                            onChange={async (e) => {
+                                                const sid = e.target.value;
+                                                setAssignmentForm({ shipmentId: sid, vehicleId: "", driverId: "" });
+                                                setDriverMatch(null);
+                                                await loadCategories(sid);
+                                                if (selectedCategoryId) {
+                                                    setVehiclesLoading(true);
+                                                    try {
+                                                        const list = await fleetService.getSelectableVehicles(sid, selectedCategoryId);
+                                                        setSelectableVehicles(Array.isArray(list) ? list : []);
+                                                    } catch {
+                                                        setSelectableVehicles([]);
+                                                    } finally {
+                                                        setVehiclesLoading(false);
+                                                    }
                                                 }
-                                            />
-                                        </label>
-                                        <label>
-                                            Vehicle type
-                                            <input
-                                                required
-                                                maxLength="80"
-                                                placeholder="e.g. 14 ft truck"
-                                                value={vehicleForm.vehicleType}
-                                                onChange={(e) =>
-                                                    setVehicleForm({
-                                                        ...vehicleForm,
-                                                        vehicleType: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                        <label>
-                                            Maximum payload (kg)
-                                            <input
-                                                required
-                                                type="number"
-                                                min="0.01"
-                                                step="0.01"
-                                                placeholder="e.g. 5000"
-                                                value={vehicleForm.capacityKg}
-                                                onChange={(e) =>
-                                                    setVehicleForm({
-                                                        ...vehicleForm,
-                                                        capacityKg: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                        <label>
-                                            Cargo length (cm)
-                                            <input
-                                                required
-                                                type="number"
-                                                min="0.01"
-                                                step="0.01"
-                                                placeholder="Length"
-                                                value={vehicleForm.cargoLengthCm}
-                                                onChange={(e) =>
-                                                    setVehicleForm({
-                                                        ...vehicleForm,
-                                                        cargoLengthCm: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                        <label>
-                                            Cargo width (cm)
-                                            <input
-                                                required
-                                                type="number"
-                                                min="0.01"
-                                                step="0.01"
-                                                placeholder="Width"
-                                                value={vehicleForm.cargoWidthCm}
-                                                onChange={(e) =>
-                                                    setVehicleForm({
-                                                        ...vehicleForm,
-                                                        cargoWidthCm: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                        <label>
-                                            Cargo height (cm)
-                                            <input
-                                                required
-                                                type="number"
-                                                min="0.01"
-                                                step="0.01"
-                                                placeholder="Height"
-                                                value={vehicleForm.cargoHeightCm}
-                                                onChange={(e) =>
-                                                    setVehicleForm({
-                                                        ...vehicleForm,
-                                                        cargoHeightCm: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
+                                            }}
+                                        >
+                                            <option value="">Select a confirmed shipment…</option>
+                                            {unallocatedShipments.map((s) => {
+                                                const sid = String(getItemId(s));
+                                                return (
+                                                    <option key={sid} value={sid}>
+                                                        {s.trackingNumber || s.bookingId} — {s.origin} → {s.destination} ({formatNumber(s.totalWeightKg)} kg)
+                                                    </option>
+                                                );
+                                            })}
+                                        </select>
                                     </div>
-                                    <div className="fleet-form-footer">
-                                        <p>
-                                            Internal cargo dimensions are used to estimate usable
-                                            volume (m³).
-                                        </p>
-                                        <button className="button-primary" disabled={saving}>
-                                            {saving
-                                                ? "Saving…"
-                                                : editingVehicleId
-                                                ? "Save changes"
-                                                : "Add vehicle to fleet"}
+
+                                    <VehicleSelectionCards
+                                        categories={categories}
+                                        categoriesLoading={categoriesLoading}
+                                        selectedCategoryId={selectedCategoryId}
+                                        onSelectCategory={async (cat) => {
+                                            setSelectedCategoryId(String(cat.id));
+                                            setAssignmentForm((prev) => ({ ...prev, vehicleId: "", driverId: "" }));
+                                            setDriverMatch(null);
+                                            setVehiclesLoading(true);
+                                            try {
+                                                const list = await fleetService.getSelectableVehicles(assignmentForm.shipmentId, cat.id);
+                                                setSelectableVehicles(Array.isArray(list) ? list : []);
+                                            } catch {
+                                                setSelectableVehicles([]);
+                                            } finally {
+                                                setVehiclesLoading(false);
+                                            }
+                                        }}
+                                        vehiclesInCategory={selectableVehicles}
+                                        vehiclesLoading={vehiclesLoading}
+                                        selectedVehicleId={assignmentForm.vehicleId}
+                                        onSelectVehicle={async (veh) => {
+                                            setAssignmentForm((prev) => ({ ...prev, vehicleId: String(veh.id), driverId: "" }));
+                                            setError("");
+                                            try {
+                                                const match = await fleetService.matchDriver(veh.id);
+                                                setDriverMatch(match);
+                                                if (match?.matchedDriver?.id) {
+                                                    setAssignmentForm((prev) => ({
+                                                        ...prev,
+                                                        vehicleId: String(veh.id),
+                                                        driverId: String(match.matchedDriver.id)
+                                                    }));
+                                                }
+                                            } catch (err) {
+                                                setDriverMatch(null);
+                                                setError(err.message || "Unable to match driver.");
+                                            }
+                                        }}
+                                        driverMatch={driverMatch}
+                                        selectedDriverId={assignmentForm.driverId}
+                                        onSelectDriver={(driverId) => setAssignmentForm((prev) => ({ ...prev, driverId }))}
+                                        selectedShipment={selectedShipment}
+                                        saving={saving}
+                                    />
+
+                                    <div className="fp-form-end">
+                                        <button
+                                            type="submit"
+                                            className="button-primary"
+                                            disabled={saving || !assignmentForm.shipmentId || !assignmentForm.vehicleId || !assignmentForm.driverId}
+                                        >
+                                            {saving ? "Assigning…" : "Confirm Assignment"}
                                         </button>
                                     </div>
                                 </form>
                             </section>
 
-                            <section className="fleet-panel">
-                                <div className="fleet-panel-heading fleet-list-heading">
-                                    <div>
-                                        <h2>Vehicle inventory</h2>
-                                        <p>
-                                            {vehicles.length} registered vehicle
-                                            {vehicles.length === 1 ? "" : "s"}
-                                        </p>
-                                    </div>
-                                    <div className="fleet-filters">
-                                        <input
-                                            aria-label="Search vehicles"
-                                            placeholder="Search registration or type…"
-                                            value={vehicleSearch}
-                                            onChange={(e) => setVehicleSearch(e.target.value)}
-                                        />
-                                        <select
-                                            aria-label="Filter by status"
-                                            value={vehicleStatus}
-                                            onChange={(e) => setVehicleStatus(e.target.value)}
-                                        >
-                                            <option>All</option>
-                                            <option>Available</option>
-                                            <option>Assigned</option>
-                                            <option>OnTrip</option>
-                                            <option>Maintenance</option>
-                                            <option>Inactive</option>
-                                        </select>
-                                    </div>
+                            <section className="fp-panel">
+                                <div className="fp-toolbar" style={{ marginBottom: "10px" }}>
+                                    <h2>Drivers</h2>
+                                    <button type="button" className="button-primary" onClick={() => setShowDriverModal(true)}>
+                                        + Add Driver
+                                    </button>
                                 </div>
-                                <div className="fleet-table-wrap">
-                                    <table className="fleet-table">
+                                <div className="fp-table-wrap">
+                                    <table className="fp-table">
                                         <thead>
                                             <tr>
-                                                <th>Vehicle</th>
-                                                <th>Payload limit</th>
-                                                <th>Cargo dimensions</th>
-                                                <th>Volume</th>
+                                                <th>Driver Name</th>
+                                                <th>Phone</th>
+                                                <th>Licence Type</th>
+                                                <th>Assigned Vehicle</th>
                                                 <th>Status</th>
                                                 <th>Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {filteredVehicles.map((item) => (
-                                                <tr key={item.id}>
+                                            {drivers.map((d) => (
+                                                <tr key={d.id}>
+                                                    <td><strong>{d.fullName}</strong></td>
+                                                    <td>{d.phone || "—"}</td>
+                                                    <td>{d.licenseType || "LMV-Cargo"}</td>
+                                                    <td>{d.assignedVehicle?.registrationNumber || "Unassigned"}</td>
                                                     <td>
-                                                        <strong>{item.registrationNumber}</strong>
-                                                        <small>{item.vehicleType}</small>
+                                                        <span className={`fp-pill ${statusPillClass(d.status)}`}>{d.status}</span>
                                                     </td>
-                                                    <td>{formatNumber(item.capacityKg)} kg</td>
-                                                    <td>
-                                                        {item.cargoLengthCm &&
-                                                        item.cargoWidthCm &&
-                                                        item.cargoHeightCm
-                                                            ? `${item.cargoLengthCm} × ${item.cargoWidthCm} × ${item.cargoHeightCm} cm`
-                                                            : "Not configured"}
-                                                    </td>
-                                                    <td>
-                                                        {vehicleVolume(item) === null
-                                                            ? "—"
-                                                            : `${formatNumber(
-                                                                  vehicleVolume(item)
-                                                              )} m³`}
-                                                    </td>
-                                                    <td>
-                                                        <span
-                                                            className={`fleet-status-pill ${statusClass(
-                                                                item.status
-                                                            )}`}
-                                                        >
-                                                            {item.status}
-                                                        </span>
-                                                    </td>
-                                                    <td className="fleet-row-actions">
+                                                    <td className="fp-row-actions">
                                                         <button
                                                             type="button"
-                                                            onClick={() => editVehicle(item)}
+                                                            className="button-secondary"
+                                                            disabled={d.status === "OnTrip" || Boolean(d.activeAssignment)}
+                                                            onClick={() => {
+                                                                setVehicleAssignModalDriver(d);
+                                                                setSelectedAssignVehicleId(d.assignedVehicle ? String(d.assignedVehicle.id) : "");
+                                                            }}
                                                         >
-                                                            Edit
+                                                            {d.assignedVehicle ? "Change Vehicle" : "Assign Vehicle"}
                                                         </button>
-                                                        <select
-                                                            aria-label={`Change status for ${item.registrationNumber}`}
-                                                            value={item.status}
-                                                            onChange={(e) =>
-                                                                changeStatus(
-                                                                    "vehicle",
-                                                                    item,
-                                                                    e.target.value
-                                                                )
-                                                            }
-                                                        >
-                                                            <option>Available</option>
-                                                            <option>Maintenance</option>
-                                                            <option>Inactive</option>
-                                                        </select>
-                                                    </td>
-                                                </tr>
-                                            ))}
-                                            {!filteredVehicles.length && (
-                                                <tr>
-                                                    <td colSpan="6" className="fleet-empty-cell">
-                                                        No vehicles match this filter.
-                                                    </td>
-                                                </tr>
-                                            )}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            </section>
-                        </>
-                    )}
-
-                    {tab === "drivers" && (
-                        <>
-                            <section className="fleet-panel fleet-form-panel">
-                                <div className="fleet-panel-heading">
-                                    <div>
-                                        <h2>Add a driver</h2>
-                                        <p>
-                                            Register drivers and keep their availability current for
-                                            shipment allocation.
-                                        </p>
-                                    </div>
-                                </div>
-                                <form onSubmit={submitDriver} className="fleet-form">
-                                    <div className="fleet-form-grid fleet-driver-form-grid">
-                                        <label>
-                                            Driver full name
-                                            <input
-                                                required
-                                                maxLength="150"
-                                                placeholder="Full name"
-                                                value={driverForm.fullName}
-                                                onChange={(e) =>
-                                                    setDriverForm({
-                                                        ...driverForm,
-                                                        fullName: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                        <label>
-                                            Phone number
-                                            <input
-                                                maxLength="30"
-                                                placeholder="Contact number"
-                                                value={driverForm.phone}
-                                                onChange={(e) =>
-                                                    setDriverForm({
-                                                        ...driverForm,
-                                                        phone: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                        <label>
-                                            Driving licence number
-                                            <input
-                                                required
-                                                maxLength="60"
-                                                placeholder="Licence number"
-                                                value={driverForm.licenseNumber}
-                                                onChange={(e) =>
-                                                    setDriverForm({
-                                                        ...driverForm,
-                                                        licenseNumber: e.target.value
-                                                    })
-                                                }
-                                            />
-                                        </label>
-                                    </div>
-                                    <div className="fleet-form-footer">
-                                        <p>
-                                            Only available drivers can be selected for a new
-                                            assignment.
-                                        </p>
-                                        <button className="button-primary" disabled={saving}>
-                                            {saving ? "Saving…" : "Add driver"}
-                                        </button>
-                                    </div>
-                                </form>
-                            </section>
-                            <section className="fleet-panel">
-                                <div className="fleet-panel-heading">
-                                    <div>
-                                        <h2>Driver directory</h2>
-                                        <p>
-                                            {availableDrivers.length} available of {drivers.length}{" "}
-                                            registered drivers
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="fleet-table-wrap">
-                                    <table className="fleet-table">
-                                        <thead>
-                                            <tr>
-                                                <th>Driver</th>
-                                                <th>Phone</th>
-                                                <th>Licence</th>
-                                                <th>Status</th>
-                                                <th>Update status</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody>
-                                            {drivers.map((item) => (
-                                                <tr key={item.id}>
-                                                    <td>
-                                                        <strong>{item.fullName}</strong>
-                                                    </td>
-                                                    <td>{item.phone || "—"}</td>
-                                                    <td>{item.licenseNumber}</td>
-                                                    <td>
-                                                        <span
-                                                            className={`fleet-status-pill ${statusClass(
-                                                                item.status
-                                                            )}`}
-                                                        >
-                                                            {item.status}
-                                                        </span>
-                                                    </td>
-                                                    <td>
-                                                        <select
-                                                            aria-label={`Change status for ${item.fullName}`}
-                                                            value={item.status}
-                                                            onChange={(e) =>
-                                                                changeStatus(
-                                                                    "driver",
-                                                                    item,
-                                                                    e.target.value
-                                                                )
-                                                            }
-                                                        >
-                                                            <option>Available</option>
-                                                            <option>OnLeave</option>
-                                                            <option>Inactive</option>
-                                                        </select>
+                                                        <button type="button" className="button-secondary" onClick={() => setDetailDriver(d)}>
+                                                            View Details
+                                                        </button>
                                                     </td>
                                                 </tr>
                                             ))}
                                             {!drivers.length && (
-                                                <tr>
-                                                    <td colSpan="5" className="fleet-empty-cell">
-                                                        No drivers registered.
-                                                    </td>
-                                                </tr>
+                                                <tr><td colSpan="6" className="fp-muted">No drivers registered.</td></tr>
                                             )}
                                         </tbody>
                                     </table>
                                 </div>
                             </section>
-                        </>
-                    )}
 
-                    {tab === "assignments" && (
-                        <>
-                            <section className="fleet-panel fleet-form-panel">
-                                <div className="fleet-panel-heading">
-                                    <div>
-                                        <h2>Allocate a shipment</h2>
-                                        <p>
-                                            Choose a confirmed shipment, an available driver and a
-                                            vehicle that can carry its recorded payload — or
-                                            consolidate onto an active corridor run.
-                                        </p>
-                                    </div>
-                                </div>
-                                <form onSubmit={submitAssignment} className="fleet-form">
-                                    <div className="fleet-form-grid fleet-assignment-form-grid">
-                                        <label>
-                                            Confirmed shipment
-                                            <select
-                                                required
-                                                value={assignmentForm.shipmentId}
-                                                onChange={(e) =>
-                                                    setAssignmentForm({
-                                                        ...assignmentForm,
-                                                        shipmentId: e.target.value
-                                                    })
-                                                }
-                                            >
-                                                <option value="">Select shipment</option>
-                                                {unallocatedShipments.map((item) => {
-                                                    const optVal = String(getItemId(item));
-                                                    const code =
-                                                        item.trackingNumber ||
-                                                        item.bookingId ||
-                                                        `SHIP-${optVal}`;
-                                                    const customerName =
-                                                        item.customer ||
-                                                        item.customerName ||
-                                                        "Customer";
-                                                    const origin =
-                                                        item.origin || item.pickupLocation || "";
-                                                    const destination =
-                                                        item.destination ||
-                                                        item.deliveryLocation ||
-                                                        "";
-                                                    return (
-                                                        <option key={optVal || code} value={optVal}>
-                                                            {code} — {customerName}
-                                                            {destination
-                                                                ? ` (${
-                                                                      origin ? `${origin} → ` : ""
-                                                                  }${destination})`
-                                                                : ""}
-                                                        </option>
-                                                    );
-                                                })}
-                                            </select>
-                                        </label>
-                                        <label>
-                                            Available driver
-                                            <select
-                                                required
-                                                value={assignmentForm.driverId}
-                                                onChange={(e) =>
-                                                    setAssignmentForm({
-                                                        ...assignmentForm,
-                                                        driverId: e.target.value
-                                                    })
-                                                }
-                                            >
-                                                <option value="">Select driver</option>
-                                                {availableDrivers.map((item) => (
-                                                    <option key={item.id} value={item.id}>
-                                                        {item.fullName}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </label>
-                                        <label>
-                                            Available vehicle
-                                            <select
-                                                required
-                                                value={assignmentForm.vehicleId}
-                                                onChange={(e) =>
-                                                    setAssignmentForm({
-                                                        ...assignmentForm,
-                                                        vehicleId: e.target.value
-                                                    })
-                                                }
-                                            >
-                                                <option value="">Select vehicle</option>
-                                                {eligibleVehicles.map((item) => (
-                                                    <option key={item.id} value={item.id}>
-                                                        {item.registrationNumber} ·{" "}
-                                                        {item.vehicleType} ·{" "}
-                                                        {formatNumber(item.capacityKg)} kg
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </label>
-                                    </div>
-                                    {selectedShipment && (
-                                        <>
-                                            <div className="fleet-shipment-summary">
-                                                <strong>Shipment requirements</strong>
-                                                <div>
-                                                    <span>
-                                                        Tracking ID
-                                                        <b>
-                                                            {selectedShipment.trackingNumber ||
-                                                                selectedShipment.bookingId}
-                                                        </b>
-                                                    </span>
-                                                    <span>
-                                                        Corridor
-                                                        <b>
-                                                            {selectedShipment.origin ||
-                                                            selectedShipment.pickupLocation
-                                                                ? `${
-                                                                      selectedShipment.origin ||
-                                                                      selectedShipment.pickupLocation
-                                                                  } → `
-                                                                : ""}
-                                                            {selectedShipment.destination ||
-                                                                selectedShipment.deliveryLocation ||
-                                                                "Not recorded"}
-                                                        </b>
-                                                    </span>
-                                                    <span>
-                                                        Cargo weight
-                                                        <b>
-                                                            {selectedWeight == null
-                                                                ? "Not recorded"
-                                                                : `${formatNumber(
-                                                                      selectedWeight
-                                                                  )} kg`}
-                                                        </b>
-                                                    </span>
-                                                    <span>
-                                                        Dimensions
-                                                        <b>
-                                                            {selectedShipment.lengthCm &&
-                                                            selectedShipment.widthCm &&
-                                                            selectedShipment.heightCm
-                                                                ? `${selectedShipment.lengthCm} × ${selectedShipment.widthCm} × ${selectedShipment.heightCm} cm`
-                                                                : "Not recorded"}
-                                                        </b>
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            {matchingAssignedVehicles.length > 0 && (
-                                                <div className="fleet-consolidate-banner">
-                                                    <div>
-                                                        <strong>
-                                                            Active Corridor Vehicle Available (
-                                                            {selectedShipment.origin ||
-                                                            selectedShipment.pickupLocation
-                                                                ? `${
-                                                                      selectedShipment.origin ||
-                                                                      selectedShipment.pickupLocation
-                                                                  } → `
-                                                                : ""}
-                                                            {selectedShipment.destination ||
-                                                                selectedShipment.deliveryLocation}
-                                                            )
-                                                        </strong>
-                                                        <span>
-                                                            {availableDrivers.length === 0 ||
-                                                            eligibleVehicles.length === 0
-                                                                ? "All standalone drivers/vehicles are currently allocated, or you can attach this consignment directly to an active driver & vehicle traveling along this route:"
-                                                                : "An assigned driver & vehicle is already operating along this corridor. Attach this consignment directly to that run:"}
-                                                        </span>
-                                                    </div>
-                                                    <div className="fleet-consolidate-actions">
-                                                        {matchingAssignedVehicles.map(
-                                                            ({ plan, driverName, match }) => (
-                                                                <button
-                                                                    key={`${plan.shipmentId}:${plan.vehicleId}`}
-                                                                    type="button"
-                                                                    className="fleet-consolidate-btn"
-                                                                    disabled={saving}
-                                                                    onClick={() =>
-                                                                        consolidateIntoExistingVehicle(
-                                                                            plan,
-                                                                            selectedShipment
-                                                                        )
-                                                                    }
-                                                                >
-                                                                    + Assign to {driverName} ·{" "}
-                                                                    {plan.registrationNumber} (
-                                                                    {plan.origin} →{" "}
-                                                                    {plan.destination} ·{" "}
-                                                                    {match.matchType} ·{" "}
-                                                                    {plan.trackingNumber})
-                                                                </button>
-                                                            )
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            )}
-                                        </>
-                                    )}
-                                    <div className="fleet-form-footer">
-                                        <p>
-                                            Vehicle suitability should be confirmed against both
-                                            payload and cargo dimensions before loading.
-                                        </p>
-                                        <button
-                                            className="button-primary"
-                                            disabled={
-                                                saving ||
-                                                !unallocatedShipments.length ||
-                                                !availableDrivers.length ||
-                                                !eligibleVehicles.length
-                                            }
-                                        >
-                                            {saving ? "Assigning…" : "Confirm assignment"}
-                                        </button>
-                                    </div>
-                                </form>
-                            </section>
-                            <section className="fleet-panel">
-                                <div className="fleet-panel-heading">
-                                    <div>
-                                        <h2>Assignment history</h2>
-                                        <p>
-                                            {assignments.length} recorded assignment
-                                            {assignments.length === 1 ? "" : "s"}
-                                        </p>
-                                    </div>
-                                </div>
-                                <div className="fleet-table-wrap">
-                                    <table className="fleet-table">
+                            <section className="fp-panel">
+                                <h2>Assignments</h2>
+                                <div className="fp-table-wrap">
+                                    <table className="fp-table">
                                         <thead>
                                             <tr>
-                                                <th>Shipment</th>
-                                                <th>Driver</th>
+                                                <th>Tracking #</th>
                                                 <th>Vehicle</th>
-                                                <th>Assigned date</th>
+                                                <th>Driver</th>
+                                                <th>Date</th>
                                                 <th>Status</th>
+                                                <th>Action</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            {assignments.map((item) => (
-                                                <tr key={item.id}>
+                                            {assignments.map((a) => (
+                                                <tr key={a.id}>
+                                                    <td><strong>{a.trackingNumber}</strong></td>
+                                                    <td>{a.vehicle}</td>
+                                                    <td>{a.driver}</td>
+                                                    <td>{a.assignedAtUtc ? new Date(a.assignedAtUtc).toLocaleString() : "—"}</td>
                                                     <td>
-                                                        <strong>{item.trackingNumber}</strong>
-                                                    </td>
-                                                    <td>{item.driver}</td>
-                                                    <td>{item.vehicle}</td>
-                                                    <td>
-                                                        {item.assignedAtUtc
-                                                            ? new Date(
-                                                                  item.assignedAtUtc
-                                                              ).toLocaleString()
-                                                            : "—"}
+                                                        <span className={`fp-pill ${statusPillClass(a.status)}`}>{a.status}</span>
                                                     </td>
                                                     <td>
-                                                        <span
-                                                            className={`fleet-status-pill ${
-                                                                item.isConsolidated && item.isParentActive !== false
-                                                                    ? "assigned"
-                                                                    : statusClass(
-                                                                          item.status?.startsWith("Completed")
-                                                                              ? "Completed"
-                                                                              : item.status
-                                                                      )
-                                                            }`}
-                                                        >
-                                                            {item.status}
-                                                        </span>
+                                                        {a.status === "Active" && !a.isConsolidated && (
+                                                            <button
+                                                                type="button"
+                                                                className="button-secondary"
+                                                                disabled={saving}
+                                                                onClick={() => handleReleaseAssignment(a.assignmentId)}
+                                                            >
+                                                                Release
+                                                            </button>
+                                                        )}
                                                     </td>
                                                 </tr>
                                             ))}
                                             {!assignments.length && (
-                                                <tr>
-                                                    <td colSpan="5" className="fleet-empty-cell">
-                                                        No shipment assignments recorded.
-                                                    </td>
-                                                </tr>
+                                                <tr><td colSpan="6" className="fp-muted">No shipment assignments recorded.</td></tr>
                                             )}
                                         </tbody>
                                     </table>
                                 </div>
                             </section>
-                        </>
+                        </div>
                     )}
                 </>
+            )}
+
+            {/* Add / Edit Vehicle Modal */}
+            {showVehicleModal && (
+                <div className="fp-modal-backdrop" role="dialog" aria-modal="true">
+                    <div className="fp-modal">
+                        <div className="fp-modal-head">
+                            <h2>{editingVehicleId ? "Edit Vehicle" : "Add Vehicle"}</h2>
+                            <button type="button" className="button-secondary" onClick={() => setShowVehicleModal(false)}>Close</button>
+                        </div>
+                        <form onSubmit={submitVehicle} className="fp-modal-form">
+                            <div className="fp-form-grid">
+                                <label>
+                                    Category
+                                    <select
+                                        required
+                                        value={vehicleForm.vehicleCategoryId}
+                                        onChange={(e) => {
+                                            const catId = e.target.value;
+                                            const cat = categories.find((c) => String(c.id) === catId);
+                                            if (cat) {
+                                                const dims = String(cat.dimensions || "").match(/(\d+(?:\.\d+)?)\s*×\s*(\d+(?:\.\d+)?)\s*×\s*(\d+(?:\.\d+)?)/);
+                                                setVehicleForm({
+                                                    ...vehicleForm,
+                                                    vehicleCategoryId: catId,
+                                                    vehicleType: cat.name,
+                                                    capacityKg: String(cat.defaultCapacityKg || ""),
+                                                    cargoLengthCm: dims ? dims[1] : vehicleForm.cargoLengthCm,
+                                                    cargoWidthCm: dims ? dims[2] : vehicleForm.cargoWidthCm,
+                                                    cargoHeightCm: dims ? dims[3] : vehicleForm.cargoHeightCm
+                                                });
+                                            } else {
+                                                setVehicleForm({ ...vehicleForm, vehicleCategoryId: "" });
+                                            }
+                                        }}
+                                    >
+                                        <option value="">Select category</option>
+                                        {categories.map((c) => (
+                                            <option key={c.id} value={c.id}>{c.name}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <label>
+                                    Registration Number
+                                    <input
+                                        required
+                                        maxLength="30"
+                                        placeholder="e.g. KA 01 AB 1234"
+                                        value={vehicleForm.registrationNumber}
+                                        onChange={(e) => setVehicleForm({ ...vehicleForm, registrationNumber: e.target.value })}
+                                    />
+                                </label>
+                                <label>
+                                    Vehicle Type
+                                    <input
+                                        required
+                                        maxLength="80"
+                                        value={vehicleForm.vehicleType}
+                                        onChange={(e) => setVehicleForm({ ...vehicleForm, vehicleType: e.target.value })}
+                                    />
+                                </label>
+                                <label>
+                                    Payload Capacity (kg)
+                                    <input
+                                        required
+                                        type="number"
+                                        min="0.01"
+                                        step="0.01"
+                                        value={vehicleForm.capacityKg}
+                                        onChange={(e) => setVehicleForm({ ...vehicleForm, capacityKg: e.target.value })}
+                                    />
+                                </label>
+                                <label>
+                                    Length (cm)
+                                    <input
+                                        required
+                                        type="number"
+                                        min="0.01"
+                                        step="0.01"
+                                        value={vehicleForm.cargoLengthCm}
+                                        onChange={(e) => setVehicleForm({ ...vehicleForm, cargoLengthCm: e.target.value })}
+                                    />
+                                </label>
+                                <label>
+                                    Width (cm)
+                                    <input
+                                        required
+                                        type="number"
+                                        min="0.01"
+                                        step="0.01"
+                                        value={vehicleForm.cargoWidthCm}
+                                        onChange={(e) => setVehicleForm({ ...vehicleForm, cargoWidthCm: e.target.value })}
+                                    />
+                                </label>
+                                <label>
+                                    Height (cm)
+                                    <input
+                                        required
+                                        type="number"
+                                        min="0.01"
+                                        step="0.01"
+                                        value={vehicleForm.cargoHeightCm}
+                                        onChange={(e) => setVehicleForm({ ...vehicleForm, cargoHeightCm: e.target.value })}
+                                    />
+                                </label>
+                                <label>
+                                    Volume (m³)
+                                    <input
+                                        readOnly
+                                        value={
+                                            vehicleForm.cargoLengthCm && vehicleForm.cargoWidthCm && vehicleForm.cargoHeightCm
+                                                ? ((Number(vehicleForm.cargoLengthCm) * Number(vehicleForm.cargoWidthCm) * Number(vehicleForm.cargoHeightCm)) / 1_000_000).toFixed(2)
+                                                : "—"
+                                        }
+                                    />
+                                </label>
+                            </div>
+                            <div className="fp-form-end">
+                                <button type="button" className="button-secondary" onClick={() => setShowVehicleModal(false)}>Cancel</button>
+                                <button type="submit" className="button-primary" disabled={saving}>
+                                    {saving ? "Saving…" : editingVehicleId ? "Save Changes" : "Register Vehicle"}
+                                </button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Vehicle Details Modal */}
+            {detailVehicle && (
+                <div className="fp-modal-backdrop" role="dialog" aria-modal="true">
+                    <div className="fp-modal fp-modal-sm">
+                        <div className="fp-modal-head">
+                            <h2>{detailVehicle.registrationNumber}</h2>
+                            <button type="button" className="button-secondary" onClick={() => setDetailVehicle(null)}>Close</button>
+                        </div>
+                        <div className="fp-detail-list">
+                            <div><span>Category</span><strong>{detailVehicle.categoryName || detailVehicle.vehicleType}</strong></div>
+                            <div><span>Status</span><strong>{displayVehicleStatus(detailVehicle.status)}</strong></div>
+                            <div><span>Payload</span><strong>{formatNumber(detailVehicle.capacityKg)} kg</strong></div>
+                            <div><span>Volume</span><strong>{detailVehicle.availableVolumeM3 ?? vehicleVolume(detailVehicle) ?? "—"} m³</strong></div>
+                            <div><span>Primary Driver</span><strong>{detailVehicle.primaryDriver ? `${detailVehicle.primaryDriver.fullName} (${detailVehicle.primaryDriver.licenseType})` : "Unassigned"}</strong></div>
+                            <div><span>Active Shipment</span><strong>{detailVehicle.activeAssignment?.trackingNumber || "None"}</strong></div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Assign / Change Primary Driver Modal (from Vehicles tab) */}
+            {driverAssignModalVehicle && (
+                <div className="fp-modal-backdrop" role="dialog" aria-modal="true">
+                    <div className="fp-modal fp-modal-sm">
+                        <div className="fp-modal-head">
+                            <h2>Assign Driver — {driverAssignModalVehicle.registrationNumber}</h2>
+                            <button type="button" className="button-secondary" onClick={() => setDriverAssignModalVehicle(null)}>Close</button>
+                        </div>
+                        <div className="fp-modal-form">
+                            <label>
+                                Primary Driver
+                                <select
+                                    value={selectedPrimaryDriverId}
+                                    onChange={(e) => setSelectedPrimaryDriverId(e.target.value)}
+                                >
+                                    <option value="">Unassigned</option>
+                                    {drivers
+                                        .filter((d) => d.isActive !== false)
+                                        .map((d) => (
+                                            <option key={d.id} value={d.id}>
+                                                {d.fullName} · {d.licenseType} ({d.status})
+                                            </option>
+                                        ))}
+                                </select>
+                            </label>
+                            <div className="fp-form-end">
+                                <button type="button" className="button-secondary" onClick={() => setDriverAssignModalVehicle(null)}>Cancel</button>
+                                <button
+                                    type="button"
+                                    className="button-primary"
+                                    disabled={saving}
+                                    onClick={() => handlePrimaryDriverSave(driverAssignModalVehicle.id, selectedPrimaryDriverId)}
+                                >
+                                    {saving ? "Saving…" : "Save Driver"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Add Driver Modal */}
+            {showDriverModal && (
+                <div className="fp-modal-backdrop" role="dialog" aria-modal="true">
+                    <div className="fp-modal fp-modal-sm">
+                        <div className="fp-modal-head">
+                            <h2>Add Driver</h2>
+                            <button type="button" className="button-secondary" onClick={() => setShowDriverModal(false)}>Close</button>
+                        </div>
+                        <form onSubmit={submitDriver} className="fp-modal-form">
+                            <div className="fp-form-grid">
+                                <label>
+                                    Full Name
+                                    <input required maxLength="150" value={driverForm.fullName} onChange={(e) => setDriverForm({ ...driverForm, fullName: e.target.value })} />
+                                </label>
+                                <label>
+                                    Phone
+                                    <input maxLength="30" value={driverForm.phone} onChange={(e) => setDriverForm({ ...driverForm, phone: e.target.value })} />
+                                </label>
+                                <label>
+                                    Licence Number
+                                    <input required maxLength="60" value={driverForm.licenseNumber} onChange={(e) => setDriverForm({ ...driverForm, licenseNumber: e.target.value })} />
+                                </label>
+                                <label>
+                                    Licence Type
+                                    <select value={driverForm.licenseType} onChange={(e) => setDriverForm({ ...driverForm, licenseType: e.target.value })}>
+                                        <option value="LMV-Cargo">LMV-Cargo</option>
+                                        <option value="MCV-Cargo">MCV-Cargo</option>
+                                        <option value="HGV">HGV</option>
+                                        <option value="Trailer-HGV">Trailer-HGV</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <div className="fp-form-end">
+                                <button type="button" className="button-secondary" onClick={() => setShowDriverModal(false)}>Cancel</button>
+                                <button type="submit" className="button-primary" disabled={saving}>Add Driver</button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+
+            {/* Driver Details Modal */}
+            {detailDriver && (
+                <div className="fp-modal-backdrop" role="dialog" aria-modal="true">
+                    <div className="fp-modal fp-modal-sm">
+                        <div className="fp-modal-head">
+                            <h2>{detailDriver.fullName}</h2>
+                            <button type="button" className="button-secondary" onClick={() => setDetailDriver(null)}>Close</button>
+                        </div>
+                        <div className="fp-detail-list">
+                            <div><span>Phone</span><strong>{detailDriver.phone || "—"}</strong></div>
+                            <div><span>Licence</span><strong>{detailDriver.licenseNumber} ({detailDriver.licenseType})</strong></div>
+                            <div><span>Status</span><strong>{detailDriver.status}</strong></div>
+                            <div><span>Assigned Vehicle</span><strong>{detailDriver.assignedVehicle?.registrationNumber || "Unassigned"}</strong></div>
+                            <div><span>Current Shipment</span><strong>{detailDriver.activeAssignment?.trackingNumber || "None"}</strong></div>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Assign / Change Vehicle Modal (from Drivers tab) */}
+            {vehicleAssignModalDriver && (
+                <div className="fp-modal-backdrop" role="dialog" aria-modal="true">
+                    <div className="fp-modal fp-modal-sm">
+                        <div className="fp-modal-head">
+                            <h2>Assign Vehicle — {vehicleAssignModalDriver.fullName}</h2>
+                            <button type="button" className="button-secondary" onClick={() => setVehicleAssignModalDriver(null)}>Close</button>
+                        </div>
+                        <div className="fp-modal-form">
+                            <label>
+                                Vehicle
+                                <select
+                                    value={selectedAssignVehicleId}
+                                    onChange={(e) => setSelectedAssignVehicleId(e.target.value)}
+                                >
+                                    <option value="">Unassigned</option>
+                                    {vehicles.map((v) => (
+                                        <option key={v.id} value={v.id}>
+                                            {v.registrationNumber} ({v.categoryName || v.vehicleType})
+                                        </option>
+                                    ))}
+                                </select>
+                            </label>
+                            <div className="fp-form-end">
+                                <button type="button" className="button-secondary" onClick={() => setVehicleAssignModalDriver(null)}>Cancel</button>
+                                <button
+                                    type="button"
+                                    className="button-primary"
+                                    disabled={saving}
+                                    onClick={() => {
+                                        if (!selectedAssignVehicleId && vehicleAssignModalDriver.assignedVehicle) {
+                                            handlePrimaryDriverSave(vehicleAssignModalDriver.assignedVehicle.id, null);
+                                        } else if (selectedAssignVehicleId) {
+                                            handlePrimaryDriverSave(Number(selectedAssignVehicleId), vehicleAssignModalDriver.id);
+                                        } else {
+                                            setVehicleAssignModalDriver(null);
+                                        }
+                                    }}
+                                >
+                                    {saving ? "Saving…" : "Save Assignment"}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             )}
         </section>
     );
 }
-
-export default FleetPage;

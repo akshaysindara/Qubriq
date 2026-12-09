@@ -1,3 +1,4 @@
+import { apiRequest } from "./apiClient";
 import { routeService } from "./routeService";
 import { trackingService } from "./trackingService";
 import { predictiveService } from "./predictiveService";
@@ -236,5 +237,23 @@ export const networkService = {
             impactedCount: impactedTrips.length,
             recoveryPlans
         };
+    },
+
+    getDbHubs() {
+        return apiRequest("/api/network/hubs");
+    },
+
+    simulateDbHubFailure(payload) {
+        return apiRequest("/api/network/simulate-failure", {
+            method: "POST",
+            body: JSON.stringify(payload)
+        });
+    },
+
+    updateDbHubStatus(hubId, status) {
+        return apiRequest(`/api/network/hubs/${hubId}/status`, {
+            method: "POST",
+            body: JSON.stringify({ status })
+        });
     }
 };

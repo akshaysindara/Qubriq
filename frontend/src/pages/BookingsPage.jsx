@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { bookingService } from "../services/bookingService";
 import { dispatcherService } from "../services/dispatcherService";
@@ -162,6 +162,12 @@ function BookingsPage() {
     );
     const [form, setForm] = useState(emptyForm);
     const [consolidateTarget, setConsolidateTarget] = useState("");
+    const [receiverMode, setReceiverMode] = useState("manual");
+    const [manualReceivers, setManualReceivers] = useState([
+        { fullName: "", email: "", phoneNumber: "", packageCount: "1", trackingNumber: "" }
+    ]);
+    const [csvParse, setCsvParse] = useState({ valid: [], invalid: [], headerError: "" });
+    const [allowPartialCsv, setAllowPartialCsv] = useState(false);
     const [saving, setSaving] = useState(false);
     const [formError, setFormError] = useState("");
     const [success, setSuccess] = useState("");
@@ -488,6 +494,62 @@ function BookingsPage() {
                 "Complete all required fields with valid package and weight values."
             );
             return;
+        }
+
+        if (receiverMode === "manual") {
+            const filled = manualReceivers.filter(
+                (r) => r.fullName.trim() || r.email.trim() || r.phoneNumber.trim()
+            );
+            if (filled.length > 0) {
+                const seenTn = new Set();
+                const normalized = [];
+                for (let i = 0; i < filled.length; i++) {
+                    const r = filled[i];
+                    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(r.email.trim());
+                    const digits = r.phoneNumber.replace(/\D/g, "");
+                    const pkg = Number(r.packageCount);
+                    if (!r.fullName.trim() || !emailOk || digits.length < 7 || digits.length > 15 || !Number.isInteger(pkg) || pkg < 1) {
+                        setFormError(`Receiver #${i + 1}: enter valid name, email, phone (7-15 digits), and package count.`);
+                        return;
+                    }
+                    const tn = r.trackingNumber.trim().toUpperCase();
+                    if (tn) {
+                        if (seenTn.has(tn)) {
+                            setFormError(`Duplicate tracking ID "${tn}" in receiver list.`);
+                            return;
+                        }
+                        seenTn.add(tn);
+                    }
+                    normalized.push({
+                        fullName: r.fullName.trim(),
+                        email: r.email.trim(),
+                        phoneNumber: r.phoneNumber.trim(),
+                        packageCount: pkg,
+                        trackingNumber: tn || null
+                    });
+                }
+                payload.receivers = normalized;
+            }
+        } else if (receiverMode === "csv") {
+            if (csvParse.headerError) {
+                setFormError(csvParse.headerError);
+                return;
+            }
+            if (csvParse.valid.length === 0) {
+                setFormError("Upload a valid receiver CSV with at least one valid row.");
+                return;
+            }
+            if (csvParse.invalid.length > 0 && !allowPartialCsv) {
+                setFormError("Fix invalid CSV rows or check 'Submit valid rows only' before confirming.");
+                return;
+            }
+            payload.receivers = csvParse.valid.map((r) => ({
+                fullName: r.name,
+                email: r.email,
+                phoneNumber: r.phone,
+                packageCount: r.packageCount,
+                trackingNumber: r.trackingId || null
+            }));
         }
 
         setSaving(true);
@@ -1389,6 +1451,196 @@ function BookingsPage() {
                                         {customerError}
                                     </div>
                                 )}
+
+                                <div className="bk-section">
+                                    <h3>4. Receiver Information (Optional / Multi-Receiver)</h3>
+                                    <div style={{ display: "flex", gap: "8px", marginBottom: "10px", flexWrap: "wrap" }}>
+                                        <button
+                                            type="button"
+                                            className={receiverMode === "manual" ? "button-primary" : "button-secondary"}
+                                            onClick={() => setReceiverMode("manual")}
+                                        >
+                                            Manual Entry
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className={receiverMode === "csv" ? "button-primary" : "button-secondary"}
+                                            onClick={() => setReceiverMode("csv")}
+                                        >
+                                            CSV Upload
+                                        </button>
+                                        {receiverMode === "csv" && (
+                                            <button
+                                                type="button"
+                                                className="button-secondary"
+                                                onClick={() => {
+                                                    const sample = "name,email,phone,package_count,tracking_id\nSam Recipient,sam@example.com,+919876543210,2,\nPriya Verma,priya@example.com,+919876501234,1,QBR-20261209-CUSTOM01\n";
+                                                    const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
+                                                    const url = URL.createObjectURL(blob);
+                                                    const a = document.createElement("a");
+                                                    a.href = url;
+                                                    a.download = "qubriq_receivers_template.csv";
+                                                    a.click();
+                                                    URL.revokeObjectURL(url);
+                                                }}
+                                            >
+                                                Download CSV Template
+                                            </button>
+                                        )}
+                                    </div>
+
+                                    {receiverMode === "manual" && (
+                                        <div style={{ display: "grid", gap: "10px" }}>
+                                            {manualReceivers.map((rec, idx) => (
+                                                <div key={idx} style={{ border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px", display: "grid", gap: "8px" }}>
+                                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                                        <strong>Receiver #{idx + 1}</strong>
+                                                        {manualReceivers.length > 1 && (
+                                                            <button
+                                                                type="button"
+                                                                className="button-secondary"
+                                                                onClick={() => setManualReceivers((prev) => prev.filter((_, i) => i !== idx))}
+                                                            >
+                                                                Remove
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                    <div className="bk-grid-2">
+                                                        <label className="bk-field">
+                                                            <span>Receiver Name</span>
+                                                            <input
+                                                                value={rec.fullName}
+                                                                onChange={(e) => setManualReceivers((prev) => prev.map((x, i) => i === idx ? { ...x, fullName: e.target.value } : x))}
+                                                                placeholder="Full name"
+                                                            />
+                                                        </label>
+                                                        <label className="bk-field">
+                                                            <span>Receiver Email</span>
+                                                            <input
+                                                                type="email"
+                                                                value={rec.email}
+                                                                onChange={(e) => setManualReceivers((prev) => prev.map((x, i) => i === idx ? { ...x, email: e.target.value } : x))}
+                                                                placeholder="receiver@example.com"
+                                                            />
+                                                        </label>
+                                                        <label className="bk-field">
+                                                            <span>Phone Number</span>
+                                                            <input
+                                                                type="tel"
+                                                                value={rec.phoneNumber}
+                                                                onChange={(e) => setManualReceivers((prev) => prev.map((x, i) => i === idx ? { ...x, phoneNumber: e.target.value } : x))}
+                                                                placeholder="+91 9876543210"
+                                                            />
+                                                        </label>
+                                                        <label className="bk-field">
+                                                            <span>Package Count</span>
+                                                            <input
+                                                                type="number"
+                                                                min="1"
+                                                                value={rec.packageCount}
+                                                                onChange={(e) => setManualReceivers((prev) => prev.map((x, i) => i === idx ? { ...x, packageCount: e.target.value } : x))}
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                    <label className="bk-field">
+                                                        <span>Tracking ID (leave blank to auto-generate)</span>
+                                                        <input
+                                                            value={rec.trackingNumber}
+                                                            onChange={(e) => setManualReceivers((prev) => prev.map((x, i) => i === idx ? { ...x, trackingNumber: e.target.value } : x))}
+                                                            placeholder="Optional custom tracking ID"
+                                                        />
+                                                    </label>
+                                                </div>
+                                            ))}
+                                            <button
+                                                type="button"
+                                                className="button-secondary"
+                                                onClick={() => setManualReceivers((prev) => [...prev, { fullName: "", email: "", phoneNumber: "", packageCount: "1", trackingNumber: "" }])}
+                                            >
+                                                + Add Another Receiver
+                                            </button>
+                                        </div>
+                                    )}
+
+                                    {receiverMode === "csv" && (
+                                        <div style={{ display: "grid", gap: "10px" }}>
+                                            <input
+                                                type="file"
+                                                accept=".csv,text/csv"
+                                                onChange={async (e) => {
+                                                    const file = e.target.files?.[0];
+                                                    if (!file) return;
+                                                    const text = await file.text();
+                                                    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                                                    if (lines.length < 2) {
+                                                        setCsvParse({ valid: [], invalid: [], headerError: "CSV must include a header row and at least one receiver row." });
+                                                        return;
+                                                    }
+                                                    const headers = lines[0].split(",").map((h) => h.trim().toLowerCase());
+                                                    const expected = ["name", "email", "phone", "package_count", "tracking_id"];
+                                                    if (expected.some((h, idx) => headers[idx] !== h)) {
+                                                        setCsvParse({ valid: [], invalid: [], headerError: "Invalid CSV headers. Expected: name,email,phone,package_count,tracking_id" });
+                                                        return;
+                                                    }
+                                                    const valid = [];
+                                                    const invalid = [];
+                                                    const seenTn = new Set();
+                                                    for (let i = 1; i < lines.length; i++) {
+                                                        const cols = lines[i].split(",").map((c) => c.trim());
+                                                        const [name = "", email = "", phone = "", pkgRaw = "", tnRaw = ""] = cols;
+                                                        const errs = [];
+                                                        if (!name) errs.push("Missing name");
+                                                        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) errs.push("Invalid email");
+                                                        const digits = phone.replace(/\D/g, "");
+                                                        if (digits.length < 7 || digits.length > 15) errs.push("Invalid phone");
+                                                        const pkg = Number(pkgRaw);
+                                                        if (!Number.isInteger(pkg) || pkg < 1) errs.push("Invalid package_count");
+                                                        const tn = tnRaw.toUpperCase();
+                                                        if (tn) {
+                                                            if (seenTn.has(tn)) errs.push("Duplicate tracking_id");
+                                                            seenTn.add(tn);
+                                                        }
+                                                        if (errs.length > 0) {
+                                                            invalid.push({ row: i + 1, raw: lines[i], errors: errs.join("; ") });
+                                                        } else {
+                                                            valid.push({ row: i + 1, name, email, phone, packageCount: pkg, trackingId: tn });
+                                                        }
+                                                    }
+                                                    setCsvParse({ valid, invalid, headerError: "" });
+                                                    setAllowPartialCsv(false);
+                                                }}
+                                            />
+                                            {csvParse.headerError && (
+                                                <div className="bk-alert bk-alert-error">{csvParse.headerError}</div>
+                                            )}
+                                            {(csvParse.valid.length > 0 || csvParse.invalid.length > 0) && (
+                                                <div style={{ fontSize: "13px", display: "grid", gap: "8px" }}>
+                                                    <div>
+                                                        <strong>Valid rows:</strong> {csvParse.valid.length} · <strong>Invalid rows:</strong> {csvParse.invalid.length}
+                                                    </div>
+                                                    {csvParse.valid.length > 0 && (
+                                                        <div style={{ maxHeight: "140px", overflow: "auto", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "6px" }}>
+                                                            {csvParse.valid.map((r) => (
+                                                                <div key={r.row}>Row {r.row}: {r.name} ({r.email}, {r.phone}) · {r.packageCount} pkg · {r.trackingId || "Auto Tracking ID"}</div>
+                                                            ))}
+                                                        </div>
+                                                    )}
+                                                    {csvParse.invalid.length > 0 && (
+                                                        <div style={{ maxHeight: "140px", overflow: "auto", border: "1px solid #fecaca", background: "#fef2f2", borderRadius: "6px", padding: "6px", color: "#991b1b" }}>
+                                                            {csvParse.invalid.map((r) => (
+                                                                <div key={r.row}>Row {r.row}: {r.errors}</div>
+                                                            ))}
+                                                            <label style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "6px" }}>
+                                                                <input type="checkbox" checked={allowPartialCsv} onChange={(e) => setAllowPartialCsv(e.target.checked)} />
+                                                                Submit valid rows only ({csvParse.valid.length})
+                                                            </label>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
 
                                 {canSelectCustomer &&
                                     customers.length === 0 &&

@@ -1,5 +1,6 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import { authService } from "../services/authService";
 import { recipientService } from "../services/recipientService";
 import "../styles/auth.css";
 
@@ -8,6 +9,10 @@ function RecipientPortalPage() {
     const [shipments, setShipments] = useState([]);
     const [selected, setSelected] = useState(null);
     const [tracking, setTracking] = useState(null);
+    const [liveGps, setLiveGps] = useState(null);
+    const [trackQuery, setTrackQuery] = useState("");
+    const [pwForm, setPwForm] = useState({ currentPassword: "", newPassword: "" });
+    const [pwChanged, setPwChanged] = useState(false);
     const [loading, setLoading] = useState(true);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
@@ -159,6 +164,72 @@ function RecipientPortalPage() {
 
                     {loading && <p>Loading shipments...</p>}
 
+                    {user?.mustChangePassword && !pwChanged && (
+                        <div className="portal-card" style={{ marginBottom: 16, border: "1px solid #f59e0b", background: "#fffbeb", padding: 14, borderRadius: 10 }}>
+                            <h3>Change Temporary Password</h3>
+                            <p>You signed in with a temporary password. Please set a new password (12+ characters).</p>
+                            <form
+                                style={{ display: "grid", gap: 8, maxWidth: 420 }}
+                                onSubmit={async (e) => {
+                                    e.preventDefault();
+                                    setError("");
+                                    setMessage("");
+                                    try {
+                                        const res = await authService.changePassword(pwForm.currentPassword, pwForm.newPassword);
+                                        setPwChanged(true);
+                                        setMessage(res.message || "Password updated.");
+                                        setPwForm({ currentPassword: "", newPassword: "" });
+                                    } catch (err) {
+                                        setError(err.message || "Unable to update password.");
+                                    }
+                                }}
+                            >
+                                <input
+                                    type="password"
+                                    placeholder="Current temporary password"
+                                    value={pwForm.currentPassword}
+                                    onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
+                                    required
+                                />
+                                <input
+                                    type="password"
+                                    placeholder="New password (12+ characters)"
+                                    value={pwForm.newPassword}
+                                    onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
+                                    required
+                                    minLength={12}
+                                />
+                                <button type="submit">Update Password</button>
+                            </form>
+                        </div>
+                    )}
+
+                    <form
+                        style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}
+                        onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!trackQuery.trim()) return;
+                            setError("");
+                            setMessage("");
+                            try {
+                                const res = await recipientService.trackByNumber(trackQuery.trim());
+                                setSelected(res.shipment);
+                                setLiveGps(res.liveGps || null);
+                            } catch (err) {
+                                setError(err.message || "Shipment not found.");
+                            }
+                        }}
+                    >
+                        <input
+                            type="text"
+                            value={trackQuery}
+                            onChange={(e) => setTrackQuery(e.target.value)}
+                            placeholder="Track your shipment by Tracking ID (e.g. QBR-...)"
+                            style={{ flex: 1, minWidth: 220, padding: "8px 12px" }}
+                        />
+                        <button type="submit">Track</button>
+                    </form>
+
                     {!loading && shipments.length === 0 && (
                         <p>No shipments are currently linked to your account.</p>
                     )}
@@ -193,8 +264,15 @@ function RecipientPortalPage() {
                         <p><strong>Tracking:</strong> {selected.trackingNumber}</p>
                         <p><strong>Origin:</strong> {selected.origin}</p>
                         <p><strong>Destination:</strong> {selected.destination}</p>
+                        <p><strong>Packages:</strong> {selected.packageCount ?? 1}</p>
                         <p><strong>Status:</strong> {selected.status}</p>
-                        <p><strong>Expected delivery:</strong> {selected.expectedDeliveryUtc || "Not specified"}</p>
+                        <p><strong>Expected delivery:</strong> {selected.expectedDeliveryUtc ? new Date(selected.expectedDeliveryUtc).toLocaleString() : "Not specified"}</p>
+                        <p>
+                            <strong>Live GPS:</strong>{" "}
+                            {liveGps
+                                ? `${liveGps.latitude}, ${liveGps.longitude} (${liveGps.speedKmh} km/h · ${liveGps.corridorStatus})`
+                                : "Live GPS telemetry is not yet available for this shipment."}
+                        </p>
 
                         <button onClick={loadTracking}>View tracking history</button>
 

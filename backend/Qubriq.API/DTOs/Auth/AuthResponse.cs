@@ -22,4 +22,6 @@ public class AuthenticatedUserDto
     public List<string> Roles { get; set; } = new();
 
     public string? RecipientType { get; set; }
+
+    public bool MustChangePassword { get; set; }
 }

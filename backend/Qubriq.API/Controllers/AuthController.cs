@@ -1,4 +1,5 @@
-﻿using Microsoft.AspNetCore.Authorization;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Qubriq.API.DTOs.Auth;
 using Qubriq.API.Services;
@@ -32,5 +33,28 @@ public class AuthController : ControllerBase
         }
 
         return Ok(result);
+    }
+
+    [Authorize]
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword(
+        [FromBody] ChangePasswordRequest request,
+        CancellationToken ct)
+    {
+        var subject = User.FindFirst("sub")?.Value ??
+                      User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+
+        if (!long.TryParse(subject, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var (success, message) = await _authService.ChangePasswordAsync(userId, request, ct);
+        if (!success)
+        {
+            return BadRequest(new { message });
+        }
+
+        return Ok(new { message });
     }
 }

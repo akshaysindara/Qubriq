@@ -1,7 +1,7 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { getRoleHome } from "../routes/roleHome";
+import { canAccessPath, getRoleHome } from "../routes/roleHome";
 import "../styles/auth.css";
 
 function LoginPage() {
@@ -21,8 +21,13 @@ function LoginPage() {
 
         try {
             const session = await login(email.trim(), password);
+            const sessionRoles = session.user?.roles ?? session.roles ?? [];
+            const from = location.state?.from;
+            const fromPath = typeof from === "string" ? from : from?.pathname;
             const destination =
-                location.state?.from || getRoleHome(session.roles);
+                from && canAccessPath(fromPath, sessionRoles)
+                    ? from
+                    : getRoleHome(sessionRoles);
             navigate(destination, { replace: true });
         } catch (err) {
             setError(err.message || "Unable to sign in.");
@@ -80,7 +85,7 @@ function LoginPage() {
                 </form>
 
                 <p className="auth-footer">
-                    Need an account? <Link to="/signup">Sign up</Link>
+                    Need an account? <Link to="/signup">Sign up</Link> · <Link to="/signup/dispatcher">Dispatcher registration</Link>
                 </p>
 
                 <Link to="/" className="auth-back-link">

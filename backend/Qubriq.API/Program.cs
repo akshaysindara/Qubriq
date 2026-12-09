@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Qubriq.API.Data;
@@ -6,11 +6,13 @@ using Microsoft.AspNetCore.Authorization;
 using Qubriq.API.Authorization;
 using Qubriq.API.Services;
 using Qubriq.API.Services.LoadOptimization;
+using Qubriq.API.Services.Sms;
 
 
 // ... inside your service registration section before builder.Build() ...
 
 var builder = WebApplication.CreateBuilder(args);
+QuestPDF.Settings.License = QuestPDF.Infrastructure.LicenseType.Community;
 builder.Services.AddHttpClient<WhatsAppCloudService>();
 
 
@@ -42,6 +44,18 @@ builder.Services.AddScoped<AuthService>();
     builder.Services.AddScoped<RegistrationPolicyService>();
 builder.Services.AddScoped<ILoadOptimizationService, LoadOptimizationService>();
 builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
+
+var smsProviderMode = builder.Configuration["Sms:Provider"];
+if (string.Equals(smsProviderMode, "Twilio", StringComparison.OrdinalIgnoreCase) ||
+    !builder.Environment.IsDevelopment())
+{
+    builder.Services.AddHttpClient<ISmsProvider, TwilioSmsProvider>();
+}
+else
+{
+    builder.Services.AddScoped<ISmsProvider, MockSmsProvider>();
+}
+builder.Services.AddScoped<SmsOutboxDispatcher>();
 
 // ==========================================
 // JWT AUTHENTICATION CONFIGURATION

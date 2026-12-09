@@ -182,11 +182,24 @@ export default function NetworkIntelligencePage() {
     const [loading, setLoading] = useState(true);
     const [blockedHubId, setBlockedHubId] = useState("");
     const [blockedEdgeId, setBlockedEdgeId] = useState("");
+    const [dbHubs, setDbHubs] = useState([]);
+    const [simForm, setSimForm] = useState({ hubId: "", durationHours: 6, reason: "", triggerNotifications: false });
+    const [simResult, setSimResult] = useState(null);
+    const [simBusy, setSimBusy] = useState(false);
+    const [simError, setSimError] = useState("");
 
     async function loadNetwork() {
         setLoading(true);
-        const data = await networkService.getNetworkSnapshot();
+        const [data, dbRes] = await Promise.all([
+            networkService.getNetworkSnapshot(),
+            networkService.getDbHubs().catch(() => ({ hubs: [] }))
+        ]);
         setSnapshot(data);
+        const hubs = Array.isArray(dbRes?.hubs) ? dbRes.hubs : [];
+        setDbHubs(hubs);
+        if (hubs.length > 0 && !simForm.hubId) {
+            setSimForm((prev) => ({ ...prev, hubId: String(hubs[0].id) }));
+        }
         setLoading(false);
     }
 
@@ -432,6 +445,155 @@ export default function NetworkIntelligencePage() {
             </div>
 
             {/* Bottom Table: Hub Dependency & Risk Matrix */}
+            <div className="dashboard-card nw-card">
+                <div className="nw-card-header">
+                    <div>
+                        <h2>What-If Hub Failure & Delay Notification Simulator</h2>
+                        <p>
+                            Simulate hub downtime against live database shipments, inspect alternative routes and revised ETAs, or restore hub status.
+                        </p>
+                    </div>
+                </div>
+
+                <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "flex-end", marginBottom: "16px" }}>
+                    <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
+                        <span>Target Hub</span>
+                        <select
+                            value={simForm.hubId}
+                            onChange={(e) => setSimForm({ ...simForm, hubId: e.target.value })}
+                            style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                        >
+                            {dbHubs.map((h) => (
+                                <option key={h.id} value={h.id}>
+                                    {h.name} ({h.city}) — {h.status} ({h.utilizationPercent}% util)
+                                </option>
+                            ))}
+                        </select>
+                    </label>
+                    <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
+                        <span>Duration (Hours)</span>
+                        <input
+                            type="number"
+                            min="1"
+                            max="168"
+                            value={simForm.durationHours}
+                            onChange={(e) => setSimForm({ ...simForm, durationHours: Number(e.target.value) || 6 })}
+                            style={{ width: "100px", padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                        />
+                    </label>
+                    <label style={{ display: "grid", gap: "4px", fontSize: "13px", flex: 1, minWidth: "180px" }}>
+                        <span>Disruption Reason</span>
+                        <input
+                            type="text"
+                            placeholder="e.g. Heavy monsoon flooding / power outage"
+                            value={simForm.reason}
+                            onChange={(e) => setSimForm({ ...simForm, reason: e.target.value })}
+                            style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                        />
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px" }}>
+                        <input
+                            type="checkbox"
+                            checked={simForm.triggerNotifications}
+                            onChange={(e) => setSimForm({ ...simForm, triggerNotifications: e.target.checked })}
+                        />
+                        Send test delay SMS
+                    </label>
+                    <button
+                        type="button"
+                        className="button-primary"
+                        disabled={simBusy || !simForm.hubId}
+                        onClick={async () => {
+                            setSimBusy(true);
+                            setSimError("");
+                            try {
+                                const res = await networkService.simulateDbHubFailure({
+                                    hubId: Number(simForm.hubId),
+                                    durationHours: simForm.durationHours,
+                                    reason: simForm.reason || undefined,
+                                    isSimulation: true,
+                                    triggerNotifications: simForm.triggerNotifications
+                                });
+                                setSimResult(res);
+                            } catch (err) {
+                                setSimError(err.message || "Simulation failed.");
+                            } finally {
+                                setSimBusy(false);
+                            }
+                        }}
+                    >
+                        {simBusy ? "Simulating..." : "Run Simulation"}
+                    </button>
+                    {simForm.hubId && (
+                        <button
+                            type="button"
+                            className="button-secondary"
+                            disabled={simBusy}
+                            onClick={async () => {
+                                setSimBusy(true);
+                                setSimError("");
+                                try {
+                                    await networkService.updateDbHubStatus(Number(simForm.hubId), "Operational");
+                                    const dbRes = await networkService.getDbHubs();
+                                    setDbHubs(dbRes?.hubs || []);
+                                    setSimResult(null);
+                                } catch (err) {
+                                    setSimError(err.message || "Unable to restore hub.");
+                                } finally {
+                                    setSimBusy(false);
+                                }
+                            }}
+                        >
+                            Restore Operational
+                        </button>
+                    )}
+                </div>
+
+                {simError && <div className="bk-alert bk-alert-error" style={{ marginBottom: "12px" }}>{simError}</div>}
+
+                {simResult && (
+                    <div style={{ display: "grid", gap: "12px", marginBottom: "16px", padding: "12px", borderRadius: "10px", background: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                        <div style={{ display: "flex", gap: "16px", flexWrap: "wrap", fontSize: "14px" }}>
+                            <span><strong>Mode:</strong> {simResult.isSimulation ? "Simulation (Live DB Unchanged)" : "Live"}</span>
+                            <span><strong>Affected Shipments:</strong> {simResult.affectedShipmentsCount}</span>
+                            <span><strong>Affected Customers:</strong> {simResult.affectedCustomersCount}</span>
+                            <span><strong>Added Transit:</strong> +{simResult.additionalTransitHours}h</span>
+                            <span><strong>SMS Queued:</strong> {simResult.notificationsQueued} (Duplicates Skipped: {simResult.duplicatesSkipped})</span>
+                        </div>
+                        {simResult.impactedShipments?.length > 0 ? (
+                            <div className="activity-table-wrap">
+                                <table className="activity-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Tracking ID</th>
+                                            <th>Customer</th>
+                                            <th>Original Route</th>
+                                            <th>Alternative Route</th>
+                                            <th>Original ETA</th>
+                                            <th>Revised ETA</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {simResult.impactedShipments.map((row) => (
+                                            <tr key={row.shipmentId}>
+                                                <td><strong>{row.trackingNumber}</strong></td>
+                                                <td>{row.customerName}</td>
+                                                <td>{row.originalRoute}</td>
+                                                <td>{row.alternativeRoute}</td>
+                                                <td>{new Date(row.originalEtaUtc).toLocaleString()}</td>
+                                                <td>{new Date(row.revisedEtaUtc).toLocaleString()}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        ) : (
+                            <p>No active shipments currently transit {simResult.hub?.city}.</p>
+                        )}
+                    </div>
+                )}
+            </div>
+
             <div className="dashboard-card nw-card">
                 <div className="nw-card-header">
                     <div>
