@@ -24,12 +24,6 @@ public class AdminShipmentAssignmentsController : ControllerBase
         _predictive = predictive;
     }
 
-    public AdminShipmentAssignmentsController(QubriqDbContext db)
-    {
-        _db = db;
-    }
-    
-
     private long? AdminId()
     {
         var value = User.FindFirst("sub")?.Value ??

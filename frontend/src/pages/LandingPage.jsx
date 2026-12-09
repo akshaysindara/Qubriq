@@ -1,4 +1,4 @@
-﻿import { Link } from "react-router-dom";
+import { Link } from "react-router-dom";
 import React, { useState } from "react";
 import "../styles/landing.css";
 
@@ -93,7 +93,7 @@ function LandingPage() {
             points: [
                 "Live map milestones with dynamic ETA updates",
                 "Instant digital Proof of Delivery (e-POD) downloads",
-                "Automated SMS & portal alerts on arrival",
+                "Automated portal alerts on arrival",
             ],
             cta: "Launch Recipient View",
             previewHeader: "SHIPMENT #QB-8841 • RECIPIENT VIEW",

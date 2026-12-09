@@ -18,6 +18,8 @@ import NotFoundPage from "../pages/NotFoundPage";
 import UnauthorizedPage from "../pages/UnauthorizedPage";
 import CustomerPortalPage from "../pages/CustomerPortalPage";
 import RecipientPortalPage from "../pages/RecipientPortalPage";
+import DriverSignupPage from "../pages/DriverSignupPage";
+import DriverPortalPage from "../pages/DriverPortalPage";
 
 import DashboardLayout from "../layouts/DashboardLayout";
 import CustomerLayout from "../pages/CustomerLayout";
@@ -58,6 +60,7 @@ function AppRoutes() {
             <Route path="/login" element={<LoginPage />} />
             <Route path="/signup" element={<SignupPage />} />
             <Route path="/signup/dispatcher" element={<DispatcherSignupPage />} />
+            <Route path="/signup/driver" element={<DriverSignupPage />} />
             <Route path="/unauthorized" element={<UnauthorizedPage />} />
 
             <Route element={<ProtectedRoute allowedRoles={["BookingCustomer"]} />}>
@@ -70,6 +73,7 @@ function AppRoutes() {
 
             <Route element={<ProtectedRoute allowedRoles={["ShipmentRecipient"]} />}>
                 <Route path="/recipient" element={<RecipientPortalPage />} />
+                <Route path="/driver" element={<DriverPortalPage />} />
             </Route>
 
             <Route element={<ProtectedRoute allowedRoles={internalRoles} />}>

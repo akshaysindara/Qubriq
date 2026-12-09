@@ -1,0 +1,132 @@
+.as-page {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+.as-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid #e2e8f0;
+    padding-bottom: 12px;
+}
+
+.as-tab {
+    padding: 8px 16px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    color: #334155;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s ease;
+}
+
+.as-tab:hover {
+    background: #f8fafc;
+    border-color: #94a3b8;
+}
+
+.as-tab.active {
+    background: #2563eb;
+    border-color: #2563eb;
+    color: #ffffff;
+}
+
+.as-toolbar {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-bottom: 14px;
+}
+
+.as-toolbar input[type="search"],
+.as-toolbar input[type="date"],
+.as-toolbar select {
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid #cbd5e1;
+    font-size: 13.5px;
+    background: #ffffff;
+}
+
+.as-btn-sm {
+    padding: 5px 10px !important;
+    font-size: 12.5px !important;
+    border-radius: 6px !important;
+    white-space: nowrap;
+}
+
+.as-actions-cell {
+    display: flex;
+    gap: 6px;
+    flex-wrap: nowrap;
+    align-items: center;
+}
+
+.as-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.as-badge-green {
+    background: #dcfce7;
+    color: #166534;
+}
+
+.as-badge-amber {
+    background: #fef3c7;
+    color: #92400e;
+}
+
+.as-badge-red {
+    background: #fee2e2;
+    color: #991b1b;
+}
+
+.as-badge-blue {
+    background: #dbeafe;
+    color: #1e40af;
+}
+
+.as-page input[type="text"],
+.as-page input[type="number"],
+.as-page input[type="date"],
+.as-page input[type="search"],
+.as-page input[type="email"],
+.as-page input[type="password"],
+.as-page select {
+    padding: 8px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    font-size: 13.5px;
+    background: #ffffff;
+    color: #0f172a;
+    outline: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.as-page input:focus,
+.as-page select:focus {
+    border-color: #2563eb;
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.as-page input[type="checkbox"] {
+    width: 17px;
+    height: 17px;
+    accent-color: #2563eb;
+    cursor: pointer;
+}
+
+.as-page form label {
+    gap: 8px !important;
+}

@@ -183,6 +183,8 @@ export default function NetworkIntelligencePage() {
     const [blockedHubId, setBlockedHubId] = useState("");
     const [blockedEdgeId, setBlockedEdgeId] = useState("");
     const [dbHubs, setDbHubs] = useState([]);
+    const [dbShipments, setDbShipments] = useState([]);
+    const [selectedShipmentId, setSelectedShipmentId] = useState("");
     const [simForm, setSimForm] = useState({ hubId: "", durationHours: 6, reason: "", triggerNotifications: false });
     const [simResult, setSimResult] = useState(null);
     const [simBusy, setSimBusy] = useState(false);
@@ -196,7 +198,9 @@ export default function NetworkIntelligencePage() {
         ]);
         setSnapshot(data);
         const hubs = Array.isArray(dbRes?.hubs) ? dbRes.hubs : [];
+        const shipments = Array.isArray(dbRes?.activeShipments) ? dbRes.activeShipments : [];
         setDbHubs(hubs);
+        setDbShipments(shipments);
         if (hubs.length > 0 && !simForm.hubId) {
             setSimForm((prev) => ({ ...prev, hubId: String(hubs[0].id) }));
         }
@@ -329,8 +333,13 @@ export default function NetworkIntelligencePage() {
                             <select
                                 value={blockedHubId}
                                 onChange={(e) => {
-                                    setBlockedHubId(e.target.value);
-                                    if (e.target.value) setBlockedEdgeId("");
+                                    const val = e.target.value;
+                                    setBlockedHubId(val);
+                                    if (val) setBlockedEdgeId("");
+                                    const matchedHub = dbHubs.find((h) => h.city.toLowerCase() === val.toLowerCase());
+                                    if (matchedHub) {
+                                        setSimForm((prev) => ({ ...prev, hubId: String(matchedHub.id) }));
+                                    }
                                 }}
                             >
                                 <option value="">None (All Hubs Operational)</option>
@@ -359,6 +368,81 @@ export default function NetworkIntelligencePage() {
                                 ))}
                             </select>
                         </label>
+
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 110px", gap: "10px" }}>
+                            <label className="nw-field">
+                                <span>Disruption Cause</span>
+                                <select
+                                    value={simForm.reason}
+                                    onChange={(e) => setSimForm({ ...simForm, reason: e.target.value })}
+                                >
+                                    <option value="Heavy monsoon flooding">Heavy monsoon flooding</option>
+                                    <option value="Grid power outage">Grid power outage</option>
+                                    <option value="Highway blockade / accident">Highway blockade / accident</option>
+                                    <option value="Hub congestion / labor strike">Hub congestion / labor strike</option>
+                                    <option value="Sorting equipment failure">Sorting equipment failure</option>
+                                </select>
+                            </label>
+                            <label className="nw-field">
+                                <span>Hours</span>
+                                <input
+                                    type="number"
+                                    min="1"
+                                    max="168"
+                                    value={simForm.durationHours}
+                                    onChange={(e) => setSimForm({ ...simForm, durationHours: Number(e.target.value) || 6 })}
+                                    style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                                />
+                            </label>
+                        </div>
+
+                        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                            <button
+                                type="button"
+                                className="button-primary"
+                                disabled={simBusy || !simForm.hubId}
+                                onClick={async () => {
+                                    setSimBusy(true);
+                                    setSimError("");
+                                    try {
+                                        const res = await networkService.simulateDbHubFailure({
+                                            hubId: Number(simForm.hubId),
+                                            durationHours: simForm.durationHours,
+                                            reason: simForm.reason || "Heavy monsoon flooding",
+                                            isSimulation: true,
+                                            triggerNotifications: false
+                                        });
+                                        setSimResult(res);
+                                        if (res?.hub?.city) {
+                                            setBlockedHubId(res.hub.city);
+                                            setBlockedEdgeId("");
+                                        }
+                                    } catch (err) {
+                                        setSimError(err.message || "Simulation failed.");
+                                    } finally {
+                                        setSimBusy(false);
+                                    }
+                                }}
+                            >
+                                {simBusy ? "Simulating..." : "Run Impact Simulation"}
+                            </button>
+                            {(blockedHubId || blockedEdgeId || simResult) && (
+                                <button
+                                    type="button"
+                                    className="button-secondary"
+                                    disabled={simBusy}
+                                    onClick={() => {
+                                        setBlockedHubId("");
+                                        setBlockedEdgeId("");
+                                        setSimResult(null);
+                                        setSimError("");
+                                    }}
+                                >
+                                    Reset
+                                </button>
+                            )}
+                        </div>
+                        {simError && <div className="bk-alert bk-alert-error">{simError}</div>}
                     </div>
 
                     {simulation && (
@@ -446,60 +530,59 @@ export default function NetworkIntelligencePage() {
 
             {/* Bottom Table: Hub Dependency & Risk Matrix */}
             <div className="dashboard-card nw-card">
-                <div className="nw-card-header">
-                    <div>
-                        <h2>What-If Hub Failure & Delay Notification Simulator</h2>
-                        <p>
-                            Simulate hub downtime against live database shipments, inspect alternative routes and revised ETAs, or restore hub status.
-                        </p>
+                    <div className="nw-card-header">
+                        <div>
+                            <h2>Hub Disruption & Automatic Re-Routing Simulator</h2>
+                            <p>
+                                Select a non-functioning hub and disruption cause to calculate automatic bypass routes and transit delays.
+                            </p>
+                        </div>
                     </div>
-                </div>
 
-                <div style={{ display: "flex", gap: "12px", flexWrap: "wrap", alignItems: "flex-end", marginBottom: "16px" }}>
-                    <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
-                        <span>Target Hub</span>
-                        <select
-                            value={simForm.hubId}
-                            onChange={(e) => setSimForm({ ...simForm, hubId: e.target.value })}
-                            style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
-                        >
-                            {dbHubs.map((h) => (
-                                <option key={h.id} value={h.id}>
-                                    {h.name} ({h.city}) — {h.status} ({h.utilizationPercent}% util)
-                                </option>
-                            ))}
-                        </select>
-                    </label>
-                    <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
-                        <span>Duration (Hours)</span>
-                        <input
-                            type="number"
-                            min="1"
-                            max="168"
-                            value={simForm.durationHours}
-                            onChange={(e) => setSimForm({ ...simForm, durationHours: Number(e.target.value) || 6 })}
-                            style={{ width: "100px", padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
-                        />
-                    </label>
-                    <label style={{ display: "grid", gap: "4px", fontSize: "13px", flex: 1, minWidth: "180px" }}>
-                        <span>Disruption Reason</span>
-                        <input
-                            type="text"
-                            placeholder="e.g. Heavy monsoon flooding / power outage"
-                            value={simForm.reason}
-                            onChange={(e) => setSimForm({ ...simForm, reason: e.target.value })}
-                            style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
-                        />
-                    </label>
-                    <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px" }}>
-                        <input
-                            type="checkbox"
-                            checked={simForm.triggerNotifications}
-                            onChange={(e) => setSimForm({ ...simForm, triggerNotifications: e.target.checked })}
-                        />
-                        Send test delay SMS
-                    </label>
-                    <button
+                <div style={{ display: "grid", gap: "12px", padding: "16px", background: "#f8fafc", borderRadius: "10px", border: "1px solid #e2e8f0", marginBottom: "16px" }}>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
+                        <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
+                            <span style={{ fontWeight: 600, color: "#334155" }}>Non-Functioning Hub</span>
+                            <select
+                                value={simForm.hubId}
+                                onChange={(e) => setSimForm({ ...simForm, hubId: e.target.value })}
+                                style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#fff" }}
+                            >
+                                {dbHubs.map((h) => (
+                                    <option key={h.id} value={h.id}>
+                                        {h.name} ({h.city}) — {h.status} ({h.utilizationPercent}% util)
+                                    </option>
+                                ))}
+                            </select>
+                        </label>
+                        <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
+                            <span style={{ fontWeight: 600, color: "#334155" }}>Disruption Cause</span>
+                            <select
+                                value={simForm.reason}
+                                onChange={(e) => setSimForm({ ...simForm, reason: e.target.value })}
+                                style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#fff" }}
+                            >
+                                <option value="Heavy monsoon flooding">Heavy monsoon flooding</option>
+                                <option value="Grid power outage">Grid power outage</option>
+                                <option value="Highway blockade / accident">Highway blockade / accident</option>
+                                <option value="Hub congestion / labor strike">Hub congestion / labor strike</option>
+                                <option value="Sorting equipment failure">Sorting equipment failure</option>
+                            </select>
+                        </label>
+                        <label style={{ display: "grid", gap: "4px", fontSize: "13px" }}>
+                            <span style={{ fontWeight: 600, color: "#334155" }}>Outage Duration (Hours)</span>
+                            <input
+                                type="number"
+                                min="1"
+                                max="168"
+                                value={simForm.durationHours}
+                                onChange={(e) => setSimForm({ ...simForm, durationHours: Number(e.target.value) || 6 })}
+                                style={{ padding: "8px 10px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#fff" }}
+                            />
+                        </label>
+                    </div>
+                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                        <button
                         type="button"
                         className="button-primary"
                         disabled={simBusy || !simForm.hubId}
@@ -547,6 +630,7 @@ export default function NetworkIntelligencePage() {
                             Restore Operational
                         </button>
                     )}
+                    </div>
                 </div>
 
                 {simError && <div className="bk-alert bk-alert-error" style={{ marginBottom: "12px" }}>{simError}</div>}
@@ -558,7 +642,7 @@ export default function NetworkIntelligencePage() {
                             <span><strong>Affected Shipments:</strong> {simResult.affectedShipmentsCount}</span>
                             <span><strong>Affected Customers:</strong> {simResult.affectedCustomersCount}</span>
                             <span><strong>Added Transit:</strong> +{simResult.additionalTransitHours}h</span>
-                            <span><strong>SMS Queued:</strong> {simResult.notificationsQueued} (Duplicates Skipped: {simResult.duplicatesSkipped})</span>
+                            <span><strong>Alerts Logged:</strong> {simResult.notificationsQueued} (Duplicates Skipped: {simResult.duplicatesSkipped})</span>
                         </div>
                         {simResult.impactedShipments?.length > 0 ? (
                             <div className="activity-table-wrap">

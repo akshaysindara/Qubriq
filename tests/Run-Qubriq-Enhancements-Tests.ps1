@@ -43,7 +43,14 @@ $dispLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentT
 Add-Test "Dispatcher Signup & Approval" ($blockedWhilePending -and -not [string]::IsNullOrWhiteSpace($dispLogin.accessToken)) "Pending blocked, approved login succeeded"
 
 # 4. Customer booking with receiver + auto recipient + auto compliance
-$custLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentType "application/json" -Body (@{ email = "customer@qubriq.local"; password = "QubriqCustomer@2026" } | ConvertTo-Json)
+try {
+    $custLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentType "application/json" -Body (@{ email = "customer@qubriq.local"; password = "QubriqCustomer@2026" } | ConvertTo-Json)
+} catch {
+    $tmpCustEmail = "cust.test.$(Get-Random)@qubriq.local"
+    $custRec = Invoke-RestMethod -Method Post -Uri "$BaseUrl/customers" -Headers $adminHeaders -ContentType "application/json" -Body (@{ companyName = "Test Shipper"; contactName = "Test Customer"; email = $tmpCustEmail; phone = "+919840000099" } | ConvertTo-Json)
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/admin/customers/$($custRec.id)/account" -Headers $adminHeaders -ContentType "application/json" -Body (@{ fullName = "Test Customer"; email = $tmpCustEmail; password = "QubriqCustomer@2026" } | ConvertTo-Json) | Out-Null
+    $custLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentType "application/json" -Body (@{ email = $tmpCustEmail; password = "QubriqCustomer@2026" } | ConvertTo-Json)
+}
 $custHeaders = @{ Authorization = "Bearer $($custLogin.accessToken)" }
 $recEmail = "auto.rec.$(Get-Random)@qubriq.local"
 $bookingRes = Invoke-RestMethod -Method Post -Uri "$BaseUrl/bookings" -Headers $custHeaders -ContentType "application/json" -Body (@{
@@ -68,8 +75,19 @@ $bookingRes = Invoke-RestMethod -Method Post -Uri "$BaseUrl/bookings" -Headers $
 $createdTn = $bookingRes.trackingNumber
 Add-Test "Booking + Auto Recipient + Compliance" (-not [string]::IsNullOrWhiteSpace($createdTn)) "Created $createdTn"
 
-# 5. Recipient isolation check (existing recipient@qubriq.local cannot track $createdTn)
-$recLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentType "application/json" -Body (@{ email = "recipient@qubriq.local"; password = "QubriqRecipient@2026" } | ConvertTo-Json)
+# 5. Recipient isolation check (another recipient cannot track $createdTn)
+try {
+    $recLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentType "application/json" -Body (@{ email = "recipient@qubriq.local"; password = "QubriqRecipient@2026" } | ConvertTo-Json)
+} catch {
+    $otherRecEmail = "other.rec.$(Get-Random)@qubriq.local"
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/bookings" -Headers $custHeaders -ContentType "application/json" -Body (@{
+        origin = "Bengaluru"; destination = "Chennai"; cargoName = "Isolation Test"; packageCount = 1; totalWeightKg = 10; priority = "Normal"; pickupDateUtc = (Get-Date).ToUniversalTime().ToString("o"); status = "Confirmed";
+        receivers = @(@{ fullName = "Other Rec"; email = $otherRecEmail; phoneNumber = "+919876543219"; packageCount = 1 })
+    } | ConvertTo-Json -Depth 4) | Out-Null
+    $recUser = (Invoke-RestMethod -Uri "$BaseUrl/admin/users?search=$otherRecEmail" -Headers $adminHeaders) | Select-Object -First 1
+    Invoke-RestMethod -Method Post -Uri "$BaseUrl/admin/users/$($recUser.id)/reset-password" -Headers $adminHeaders -ContentType "application/json" -Body '{"newPassword":"QubriqRecipient@2026"}' | Out-Null
+    $recLogin = Invoke-RestMethod -Method Post -Uri "$BaseUrl/auth/login" -ContentType "application/json" -Body (@{ email = $otherRecEmail; password = "QubriqRecipient@2026" } | ConvertTo-Json)
+}
 $recHeaders = @{ Authorization = "Bearer $($recLogin.accessToken)" }
 $isolated = $false
 try {
@@ -159,6 +177,16 @@ $repBytes = [System.IO.File]::ReadAllBytes($repPath)
 $isRepPdf = ($repBytes.Length -gt 100 -and [System.Text.Encoding]::ASCII.GetString($repBytes, 0, 4) -eq "%PDF")
 Remove-Item $repPath -ErrorAction SilentlyContinue
 Add-Test "Admin Users, Analytics, Finance & Complete PDF" ($users.Count -ge 4 -and $lastAdminBlocked -and $analytics.totalUsers -ge 4 -and $isRepPdf) "Users: $($users.Count), Complete PDF bytes: $($repBytes.Length)"
+
+# 10. Predictive Intelligence Dashboard, Evaluate-All & PDF Export
+$piEval = Invoke-RestMethod -Method Post -Uri "$BaseUrl/predictive-intelligence/evaluate-all" -Headers $adminHeaders
+$piDash = Invoke-RestMethod -Uri "$BaseUrl/predictive-intelligence/dashboard" -Headers $adminHeaders
+$piPdfPath = Join-Path $env:TEMP "test_pi_report.pdf"
+Invoke-WebRequest -Uri "$BaseUrl/predictive-intelligence/export-pdf" -Headers $adminHeaders -OutFile $piPdfPath -UseBasicParsing
+$piPdfBytes = [System.IO.File]::ReadAllBytes($piPdfPath)
+$isPiPdf = ($piPdfBytes.Length -gt 100 -and [System.Text.Encoding]::ASCII.GetString($piPdfBytes, 0, 4) -eq "%PDF")
+Remove-Item $piPdfPath -ErrorAction SilentlyContinue
+Add-Test "Predictive Intelligence Dashboard, Evaluate & PDF" ($null -ne $piDash.kpis -and $piDash.forecast7Days.Count -eq 7 -and $isPiPdf) "Evaluated: $($piEval.evaluatedCount), Forecast days: $($piDash.forecast7Days.Count), PDF bytes: $($piPdfBytes.Length)"
 
 $failed = @($Results | Where-Object { $_.Result -eq "FAIL" }).Count
 Write-Host "`nTotal: $($Results.Count), Passed: $($Results.Count - $failed), Failed: $failed" -ForegroundColor Cyan

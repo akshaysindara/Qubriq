@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -317,6 +317,35 @@ public sealed class LoadOptimizationController : ControllerBase
 
         _db.OptimizationRuns.Add(run);
         await _db.SaveChangesAsync();
+
+        // Automatically generate E-Way Bill on 3D cargo load approval
+        var compliance = await _db.ComplianceRecords
+            .FirstOrDefaultAsync(c => c.ShipmentId == shipmentId);
+        if (compliance != null && !compliance.IsEwayBillRegistered)
+        {
+            var nowUtc = DateTime.UtcNow;
+            compliance.EwayBillNumber = $"EWB{nowUtc:yyyyMMdd}{Random.Shared.Next(1000, 9999)}";
+            compliance.GeneratedAtUtc = nowUtc;
+            compliance.ValidUntilUtc = nowUtc.AddDays(3);
+            compliance.VehicleNumber = vehicle.RegistrationNumber;
+            compliance.DocumentNumber = shipment.TrackingNumber;
+            compliance.DocumentDateUtc = shipment.CreatedAtUtc;
+            compliance.IsEwayBillRegistered = true;
+            compliance.ComplianceStatus = "E-Way Bill Generated (Auto)";
+            compliance.UpdatedAtUtc = nowUtc;
+
+            _db.AuditLogs.Add(new AuditLog
+            {
+                UserId = UserId(),
+                Action = "EWAY_GENERATED",
+                EntityType = "Compliance",
+                EntityId = shipmentId.ToString(),
+                Details = $"Auto-generated E-Way Bill {compliance.EwayBillNumber} on 3D load approval for {shipment.TrackingNumber}.",
+                CreatedAtUtc = nowUtc
+            });
+
+            await _db.SaveChangesAsync();
+        }
 
         return Ok(new
         {

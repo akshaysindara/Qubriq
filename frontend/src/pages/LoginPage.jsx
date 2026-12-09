@@ -85,7 +85,7 @@ function LoginPage() {
                 </form>
 
                 <p className="auth-footer">
-                    Need an account? <Link to="/signup">Sign up</Link> · <Link to="/signup/dispatcher">Dispatcher registration</Link>
+                    Need an account? <Link to="/signup">Sign up</Link> · <Link to="/signup/dispatcher">Dispatcher</Link> · <Link to="/signup/driver">Driver</Link>
                 </p>
 
                 <Link to="/" className="auth-back-link">

@@ -659,7 +659,7 @@ export default function FleetPage() {
                                                     <td><strong>{d.fullName}</strong></td>
                                                     <td>{d.phone || "—"}</td>
                                                     <td>{d.licenseType || "LMV-Cargo"}</td>
-                                                    <td>{d.assignedVehicle?.registrationNumber || "Unassigned"}</td>
+                                                    <td>{d.assignedVehicle?.registrationNumber || d.activeAssignment?.vehicleRegistrationNumber || assignments.find((a) => a.status === "Active" && (a.driverId === d.id || a.driver === d.fullName))?.vehicle || "Unassigned"}</td>
                                                     <td>
                                                         <span className={`fp-pill ${statusPillClass(d.status)}`}>{d.status}</span>
                                                     </td>

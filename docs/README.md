@@ -63,7 +63,7 @@ powershell -ExecutionPolicy Bypass -File .\tests\Run-Qubriq-Enhancements-Tests.p
 
 1. **Dispatcher Signup & Auto Recipient Provisioning**:
    - `/signup/dispatcher` (`POST /api/auth/register/dispatcher`) creates pending `OperationsDispatcher` accounts requiring Admin approval.
-   - Customer bookings support manual and CSV receiver entry (`name,email,phone,package_count,tracking_id`), creating `ShipmentRecipient` accounts transactionally with `MustChangePassword = true` and `SmsOutboxMessages` (`ISmsProvider` / `MockSmsProvider` / `TwilioSmsProvider`).
+   - Customer bookings support manual and CSV receiver entry (`name,email,phone,package_count,tracking_id`), creating `ShipmentRecipient` accounts transactionally with `MustChangePassword = true`.
    - `POST /api/auth/change-password` and `GET /api/recipient/shipments/track/{trackingNumber}` enforce recipient isolation.
 2. **Hub Dependency Failure Simulation**:
    - `LogisticsHubs`, `HubConnections`, and `DisruptionNotificationLogs` back `GET /api/network/hubs`, `POST /api/network/simulate-failure`, and `POST /api/network/hubs/{id}/status` without mutating live shipments during simulation.
@@ -75,10 +75,12 @@ powershell -ExecutionPolicy Bypass -File .\tests\Run-Qubriq-Enhancements-Tests.p
    - `ComplianceRecords` are auto-created during booking confirmation, with external NIC portal link (`https://ewaybillgst.gov.in/`), E-Way Bill metadata updates, document upload, and `QuestPDF` export (`GET /api/compliance/records/{id}/pdf`).
 5. **Admin Settings, Analytics, Finance & Complete PDF Report**:
    - `AdminUsersController` (list, filter, activate/deactivate with last-Admin guard, edit, password reset), `AdminAnalyticsController`, `AdminFinanceController` (`Invoices`, `Payments`), and `AdminReportsController` (`GET /api/admin/reports/complete-pdf`).
+6. **Predictive Intelligence Dashboard (`/app/predictions`)**:
+   - 5-section operational analytics UI (`Overview` with clickable KPIs & `Requires Attention` priority queue, `Shipment Risk Monitor` with search/filters/sorting/pagination & contributing-factors/history modal, `Demand Forecast` using 28-day trailing day-of-week baseline, `Route Intelligence`, and `Prediction Alerts` with acknowledgement & recommended actions), plus CSV & PDF report export (`GET /api/predictive-intelligence/export-pdf`).
 
 ### External Integration Configuration (User Secrets / Environment Variables)
-- `Sms:Provider`: `Mock` (Development default) or `Twilio`
-- `Sms:Twilio:AccountSid`, `Sms:Twilio:AuthToken`, `Sms:Twilio:FromNumber`: Required when `Sms:Provider` is `Twilio`.
+- Database credentials and JWT signing keys are stored in `.NET User Secrets`.
+- No external SMS gateway integrations are configured.
 
 Default API test address: http://127.0.0.1:5080
 

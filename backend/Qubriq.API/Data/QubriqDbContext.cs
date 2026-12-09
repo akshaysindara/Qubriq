@@ -47,7 +47,6 @@ public class QubriqDbContext : DbContext
     public DbSet<OptimizationRun> OptimizationRuns => Set<OptimizationRun>();
     public DbSet<PackagePlacement> PackagePlacements => Set<PackagePlacement>();
     public DbSet<LoadingPlanApproval> LoadingPlanApprovals => Set<LoadingPlanApproval>();
-    public DbSet<SmsOutboxMessage> SmsOutboxMessages => Set<SmsOutboxMessage>();
     public DbSet<LogisticsHub> LogisticsHubs => Set<LogisticsHub>();
     public DbSet<HubConnection> HubConnections => Set<HubConnection>();
     public DbSet<DisruptionNotificationLog> DisruptionNotificationLogs => Set<DisruptionNotificationLog>();
@@ -891,21 +890,6 @@ public class QubriqDbContext : DbContext
 
             entity.HasIndex(x => x.RoutePlanId);
             entity.HasIndex(x => x.RecordedAtUtc);
-        });
-
-        modelBuilder.Entity<SmsOutboxMessage>(entity =>
-        {
-            entity.ToTable("SmsOutboxMessages");
-            entity.HasKey(x => x.Id);
-            entity.Property(x => x.RecipientPhone).HasMaxLength(30).IsRequired();
-            entity.Property(x => x.MessageBody).HasMaxLength(1000).IsRequired();
-            entity.Property(x => x.Purpose).HasMaxLength(50).IsRequired();
-            entity.Property(x => x.RelatedEntityType).HasMaxLength(50);
-            entity.Property(x => x.RelatedEntityId).HasMaxLength(64);
-            entity.Property(x => x.Status).HasMaxLength(20).IsRequired();
-            entity.Property(x => x.ProviderName).HasMaxLength(40);
-            entity.Property(x => x.ErrorMessage).HasMaxLength(500);
-            entity.HasIndex(x => new { x.Status, x.CreatedAtUtc });
         });
 
         modelBuilder.Entity<LogisticsHub>(entity =>

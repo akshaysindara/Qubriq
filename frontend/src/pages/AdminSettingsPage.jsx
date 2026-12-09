@@ -3,6 +3,7 @@ import { adminService } from "../services/adminService";
 import { registrationService } from "../services/registrationService";
 import { bookingService } from "../services/bookingService";
 import "../styles/dashboard.css";
+import "../styles/admin-settings.css";
 
 const POLICY_DEFAULTS = {
     publicRegistrationEnabled: true,
@@ -87,7 +88,7 @@ export default function AdminSettingsPage() {
     }, [loadTab]);
 
     return (
-        <section className="module-page">
+        <section className="module-page as-page">
             <div className="page-heading-row" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
                 <div>
                     <h1>Admin Control & Settings</h1>
@@ -179,12 +180,16 @@ export default function AdminSettingsPage() {
                                         <td>{u.phoneNumber || "—"}</td>
                                         <td>{(u.roles || []).join(", ")}</td>
                                         <td>{u.organization || "—"}</td>
-                                        <td>{u.isActive ? "Active" : u.requiresAdminApproval ? "Pending Approval" : "Inactive"}</td>
+                                        <td>
+                                            <span className={`as-badge ${u.isActive ? "as-badge-green" : u.requiresAdminApproval ? "as-badge-amber" : "as-badge-red"}`}>
+                                                {u.isActive ? "Active" : u.requiresAdminApproval ? "Pending Approval" : "Inactive"}
+                                            </span>
+                                        </td>
                                         <td>{u.lastLoginAtUtc ? new Date(u.lastLoginAtUtc).toLocaleString() : "Never"}</td>
-                                        <td style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                        <td className="as-actions-cell">
                                             <button
                                                 type="button"
-                                                className="button-secondary"
+                                                className="button-secondary as-btn-sm"
                                                 onClick={async () => {
                                                     setError("");
                                                     try {

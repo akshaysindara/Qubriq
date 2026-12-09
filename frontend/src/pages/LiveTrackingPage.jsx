@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import { trackingService } from "../services/trackingService";
 import "../styles/dashboard.css";
 import "../styles/live-tracking.css";
@@ -13,143 +15,161 @@ function formatTime(iso) {
 }
 
 function LiveCorridorMap({ plan, live }) {
+    const mapContainerRef = useRef(null);
+    const mapInstanceRef = useRef(null);
+    const layerGroupRef = useRef(null);
     const coords = plan?.route?.coords || [];
+
+    useEffect(() => {
+        if (!mapContainerRef.current || mapInstanceRef.current) return;
+
+        const map = L.map(mapContainerRef.current, {
+            zoomControl: true,
+            attributionControl: true
+        }).setView([15.5, 79.0], 5);
+
+        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+            attribution: "&copy; OpenStreetMap contributors",
+            maxZoom: 19
+        }).addTo(map);
+
+        const group = L.layerGroup().addTo(map);
+        mapInstanceRef.current = map;
+        layerGroupRef.current = group;
+
+        return () => {
+            map.remove();
+            mapInstanceRef.current = null;
+            layerGroupRef.current = null;
+        };
+    }, []);
+
+    useEffect(() => {
+        const map = mapInstanceRef.current;
+        const group = layerGroupRef.current;
+        if (!map || !group || !coords.length) return;
+
+        group.clearLayers();
+
+        const latLngs = coords.map((c) => [c.lat, c.lng]);
+        let cancelled = false;
+
+        // Google Maps-style solid route casing + inner line
+        const routeCasing = L.polyline(latLngs, {
+            color: "#1557b0",
+            weight: 7,
+            opacity: 0.85,
+            lineJoin: "round",
+            lineCap: "round"
+        }).addTo(group);
+
+        const routeLine = L.polyline(latLngs, {
+            color: "#4285f4",
+            weight: 4.5,
+            opacity: 1,
+            lineJoin: "round",
+            lineCap: "round"
+        }).addTo(group);
+
+        if (coords.length >= 2) {
+            const waypoints = coords.map((c) => `${c.lng},${c.lat}`).join(";");
+            const urls = [
+                `https://routing.openstreetmap.de/routed-car/route/v1/driving/${waypoints}?overview=full&geometries=geojson`,
+                `https://router.project-osrm.org/route/v1/driving/${waypoints}?overview=full&geometries=geojson`
+            ];
+
+            (async () => {
+                for (const url of urls) {
+                    if (cancelled) return;
+                    try {
+                        const res = await fetch(url);
+                        if (!res.ok) continue;
+                        const data = await res.json();
+                        const raw = data?.routes?.[0]?.geometry?.coordinates;
+                        if (!raw?.length || cancelled) continue;
+                        const roadLatLngs = raw.map(([lng, lat]) => [lat, lng]);
+                        routeCasing.setLatLngs(roadLatLngs);
+                        routeLine.setLatLngs(roadLatLngs);
+                        const roadBounds = L.latLngBounds(roadLatLngs);
+                        if (live.currentCoord) {
+                            roadBounds.extend([live.currentCoord.lat, live.currentCoord.lng]);
+                        }
+                        map.fitBounds(roadBounds, { padding: [40, 40], maxZoom: 11 });
+                        return;
+                    } catch {
+                        // Try next routing provider
+                    }
+                }
+            })();
+        }
+
+        // Hub markers
+        coords.forEach((c, idx) => {
+            const isLast = idx === coords.length - 1;
+            const completed =
+                live.corridorStatus === "Completed" || idx <= live.currentLegIndex;
+            const color = isLast ? "#dc2626" : completed ? "#16a34a" : "#2563eb";
+
+            L.circleMarker([c.lat, c.lng], {
+                radius: 7,
+                color: "#ffffff",
+                weight: 2.5,
+                fillColor: color,
+                fillOpacity: 1
+            })
+                .bindTooltip(c.name, {
+                    permanent: true,
+                    direction: "top",
+                    offset: [0, -8]
+                })
+                .addTo(group);
+        });
+
+        // Live vehicle marker
+        const truckCoord = live.currentCoord || coords[0];
+        const truckColor = live.corridorStatus === "Delayed" ? "#dc2626" : "#1d4ed8";
+
+        L.circleMarker([truckCoord.lat, truckCoord.lng], {
+            radius: 15,
+            color: truckColor,
+            weight: 0,
+            fillColor: truckColor,
+            fillOpacity: 0.22
+        }).addTo(group);
+
+        L.circleMarker([truckCoord.lat, truckCoord.lng], {
+            radius: 8,
+            color: "#ffffff",
+            weight: 2.5,
+            fillColor: truckColor,
+            fillOpacity: 1
+        })
+            .bindTooltip(plan.registrationNumber, {
+                permanent: true,
+                direction: "bottom",
+                offset: [0, 10]
+            })
+            .addTo(group);
+
+        const bounds = L.latLngBounds(latLngs);
+        bounds.extend([truckCoord.lat, truckCoord.lng]);
+        map.fitBounds(bounds, { padding: [45, 45], maxZoom: 10 });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [coords, live.corridorStatus, live.currentCoord, live.currentLegIndex, plan?.registrationNumber]);
+
     if (!coords.length) return null;
-
-    const lats = coords.map((c) => c.lat);
-    const lngs = coords.map((c) => c.lng);
-    const minLat = Math.min(...lats) - 0.8;
-    const maxLat = Math.max(...lats) + 0.8;
-    const minLng = Math.min(...lngs) - 0.8;
-    const maxLng = Math.max(...lngs) + 0.8;
-
-    const width = 640;
-    const height = 240;
-    const pad = 44;
-
-    const project = (c) => ({
-        x:
-            pad +
-            ((c.lng - minLng) / Math.max(0.5, maxLng - minLng)) *
-                (width - pad * 2),
-        y:
-            height -
-            pad -
-            ((c.lat - minLat) / Math.max(0.5, maxLat - minLat)) *
-                (height - pad * 2)
-    });
-
-    const hubPoints = coords.map((c, idx) => ({
-        ...c,
-        ...project(c),
-        completed:
-            live.corridorStatus === "Completed" || idx <= live.currentLegIndex
-    }));
-
-    const fullLine = hubPoints.map((p) => `${p.x},${p.y}`).join(" ");
-    const truckPos = live.currentCoord
-        ? project(live.currentCoord)
-        : hubPoints[0];
 
     return (
         <div className="lt-map-wrap">
-            <svg
-                viewBox={`0 0 ${width} ${height}`}
-                className="lt-map-svg"
-                role="img"
-                aria-label="Live vehicle corridor position"
-            >
-                <defs>
-                    <pattern
-                        id="lt-grid"
-                        width="28"
-                        height="28"
-                        patternUnits="userSpaceOnUse"
-                    >
-                        <path
-                            d="M 28 0 L 0 0 0 28"
-                            fill="none"
-                            stroke="#dbeafe"
-                            strokeWidth="0.8"
-                        />
-                    </pattern>
-                </defs>
-                <rect width={width} height={height} fill="url(#lt-grid)" rx="8" />
-
-                {/* Planned full route */}
-                <polyline
-                    fill="none"
-                    stroke="#93c5fd"
-                    strokeWidth="4"
-                    strokeDasharray="6 5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    points={fullLine}
-                />
-
-                {/* Hub markers */}
-                {hubPoints.map((p, idx) => {
-                    const fill =
-                        idx === hubPoints.length - 1
-                            ? "#dc2626"
-                            : p.completed
-                            ? "#16a34a"
-                            : "#2563eb";
-                    return (
-                        <g key={`${p.name}-${idx}`}>
-                            <circle
-                                cx={p.x}
-                                cy={p.y}
-                                r="6.5"
-                                fill={fill}
-                                stroke="#ffffff"
-                                strokeWidth="2.5"
-                            />
-                            <text
-                                x={p.x}
-                                y={p.y - 12}
-                                textAnchor="middle"
-                                fontSize="11.5"
-                                fontWeight="700"
-                                fill="#0f172a"
-                            >
-                                {p.name}
-                            </text>
-                        </g>
-                    );
-                })}
-
-                {/* Live Vehicle Marker */}
-                <g transform={`translate(${truckPos.x}, ${truckPos.y})`}>
-                    <circle
-                        r="14"
-                        fill={
-                            live.corridorStatus === "Delayed"
-                                ? "rgba(220, 38, 38, 0.2)"
-                                : "rgba(37, 99, 235, 0.22)"
-                        }
-                    />
-                    <circle
-                        r="8"
-                        fill={
-                            live.corridorStatus === "Delayed"
-                                ? "#dc2626"
-                                : "#1d4ed8"
-                        }
-                        stroke="#ffffff"
-                        strokeWidth="2.5"
-                    />
-                    <text
-                        y="22"
-                        textAnchor="middle"
-                        fontSize="10"
-                        fontWeight="800"
-                        fill="#1e3a8a"
-                    >
-                        {plan.registrationNumber}
-                    </text>
-                </g>
-            </svg>
+            <div
+                ref={mapContainerRef}
+                className="lt-leaflet-map"
+                role="region"
+                aria-label="Live vehicle corridor map"
+            />
         </div>
     );
 }
@@ -356,7 +376,8 @@ export default function LiveTrackingPage() {
             ) : (
                 activeTrip && (
                     <div className="lt-layout">
-                        {/* Left Column: Dispatched Vehicles */}
+                        {/* Left Column: Active Fleet Runs & On-Board Consignments */}
+                        <div className="lt-left-stack">
                         <div className="dashboard-card lt-card">
                             <div className="lt-card-header">
                                 <div>
@@ -427,7 +448,110 @@ export default function LiveTrackingPage() {
                             </div>
                         </div>
 
-                        {/* Right Column: Telemetry Map, Consignments & Event Feed */}
+                            {/* On-Board Consignments */}
+                            <div className="dashboard-card lt-card">
+                                <div className="lt-card-header">
+                                    <div>
+                                        <h2>On-Board Consignment Status</h2>
+                                        <p>
+                                            Stop-by-stop unloading & proof
+                                            of delivery
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="activity-table-wrap">
+                                    <table className="activity-table">
+                                        <thead>
+                                            <tr>
+                                                <th>Booking ID</th>
+                                                <th>Drop Hub</th>
+                                                <th>Weight</th>
+                                                <th>Live Status</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {Object.values(
+                                                activeTrip.live
+                                                    .bookingStatuses || {}
+                                            ).map((b) => (
+                                                <tr key={b.bookingId}>
+                                                    <td>
+                                                        <strong>
+                                                            {b.bookingId}
+                                                        </strong>
+                                                    </td>
+                                                    <td>{b.destination}</td>
+                                                    <td>
+                                                        {Number(
+                                                            b.weightKg || 0
+                                                        ).toLocaleString()}{" "}
+                                                        kg
+                                                    </td>
+                                                    <td>
+                                                        <span
+                                                            className={`lt-pill ${
+                                                                b.status ===
+                                                                "Delivered"
+                                                                    ? "lt-pill-green"
+                                                                    : "lt-pill-blue"
+                                                            }`}
+                                                        >
+                                                            {b.status}
+                                                        </span>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+
+                            {/* Corridor & Vehicle Summary */}
+                            <div className="dashboard-card lt-card">
+                                <div className="lt-card-header">
+                                    <div>
+                                        <h2>Corridor & Vehicle Summary</h2>
+                                        <p>Dispatch & SLA telemetry</p>
+                                    </div>
+                                    <span
+                                        className={`lt-pill ${
+                                            activeTrip.live.corridorStatus === "Completed"
+                                                ? "lt-pill-green"
+                                                : activeTrip.live.corridorStatus === "Delayed"
+                                                ? "lt-pill-red"
+                                                : "lt-pill-blue"
+                                        }`}
+                                    >
+                                        {activeTrip.live.corridorStatus}
+                                    </span>
+                                </div>
+                                <div style={{ display: "grid", gap: "10px", fontSize: "13px" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #f1f5f9", paddingBottom: "8px" }}>
+                                        <span style={{ color: "#64748b" }}>Vehicle</span>
+                                        <strong>{activeTrip.plan.registrationNumber}</strong>
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #f1f5f9", paddingBottom: "8px" }}>
+                                        <span style={{ color: "#64748b" }}>Driver</span>
+                                        <strong>{activeTrip.driverName || "Unassigned"}</strong>
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #f1f5f9", paddingBottom: "8px" }}>
+                                        <span style={{ color: "#64748b" }}>Corridor</span>
+                                        <strong>{activeTrip.plan.route?.orderedHubs?.join(" → ") || "—"}</strong>
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between", borderBottom: "1px solid #f1f5f9", paddingBottom: "8px" }}>
+                                        <span style={{ color: "#64748b" }}>Total Distance</span>
+                                        <strong>{activeTrip.plan.route?.totalDistanceKm ? `${activeTrip.plan.route.totalDistanceKm} km` : "—"}</strong>
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                        <span style={{ color: "#64748b" }}>Speed / Delay</span>
+                                        <strong>{activeTrip.live.speedKmph ?? 0} km/h · {activeTrip.live.delayMinutes ?? 0} min</strong>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Right Column: Telemetry Map & Event Feed */}
                         <div className="lt-main-stack">
                             <div className="dashboard-card lt-card">
                                 <div className="lt-card-header">
@@ -550,97 +674,36 @@ export default function LiveTrackingPage() {
                                 </div>
                             </div>
 
-                            <div className="lt-bottom-grid">
-                                {/* On-Board Consignments */}
-                                <div className="dashboard-card lt-card">
-                                    <div className="lt-card-header">
-                                        <div>
-                                            <h2>On-Board Consignment Status</h2>
-                                            <p>
-                                                Stop-by-stop unloading & proof
-                                                of delivery
-                                            </p>
-                                        </div>
-                                    </div>
-
-                                    <div className="activity-table-wrap">
-                                        <table className="activity-table">
-                                            <thead>
-                                                <tr>
-                                                    <th>Booking ID</th>
-                                                    <th>Drop Hub</th>
-                                                    <th>Weight</th>
-                                                    <th>Live Status</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {Object.values(
-                                                    activeTrip.live
-                                                        .bookingStatuses || {}
-                                                ).map((b) => (
-                                                    <tr key={b.bookingId}>
-                                                        <td>
-                                                            <strong>
-                                                                {b.bookingId}
-                                                            </strong>
-                                                        </td>
-                                                        <td>{b.destination}</td>
-                                                        <td>
-                                                            {Number(
-                                                                b.weightKg || 0
-                                                            ).toLocaleString()}{" "}
-                                                            kg
-                                                        </td>
-                                                        <td>
-                                                            <span
-                                                                className={`lt-pill ${
-                                                                    b.status ===
-                                                                    "Delivered"
-                                                                        ? "lt-pill-green"
-                                                                        : "lt-pill-blue"
-                                                                }`}
-                                                            >
-                                                                {b.status}
-                                                            </span>
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
+                            {/* Live Event Feed */}
+                            <div className="dashboard-card lt-card">
+                                <div className="lt-card-header">
+                                    <div>
+                                        <h2>Live Telemetry & Hub Log</h2>
+                                        <p>Chronological transit milestones</p>
                                     </div>
                                 </div>
 
-                                {/* Live Event Feed */}
-                                <div className="dashboard-card lt-card">
-                                    <div className="lt-card-header">
-                                        <div>
-                                            <h2>Live Telemetry & Hub Log</h2>
-                                            <p>Chronological transit milestones</p>
-                                        </div>
-                                    </div>
-
-                                    <div className="lt-timeline">
-                                        {(activeTrip.live.events || []).map(
-                                            (ev) => (
-                                                <div
-                                                    key={ev.id}
-                                                    className={`lt-event-item ${ev.type.toLowerCase()}`}
-                                                >
-                                                    <div className="lt-event-top">
-                                                        <span>{ev.hub}</span>
-                                                        <span>
-                                                            {formatTime(
-                                                                ev.timestampUtc
-                                                            )}
-                                                        </span>
-                                                    </div>
-                                                    <div className="lt-event-msg">
-                                                        {ev.message}
-                                                    </div>
+                                <div className="lt-timeline">
+                                    {(activeTrip.live.events || []).map(
+                                        (ev) => (
+                                            <div
+                                                key={ev.id}
+                                                className={`lt-event-item ${ev.type.toLowerCase()}`}
+                                            >
+                                                <div className="lt-event-top">
+                                                    <span>{ev.hub}</span>
+                                                    <span>
+                                                        {formatTime(
+                                                            ev.timestampUtc
+                                                        )}
+                                                    </span>
                                                 </div>
-                                            )
-                                        )}
-                                    </div>
+                                                <div className="lt-event-msg">
+                                                    {ev.message}
+                                                </div>
+                                            </div>
+                                        )
+                                    )}
                                 </div>
                             </div>
                         </div>

@@ -9,7 +9,6 @@ using Microsoft.EntityFrameworkCore;
 using Qubriq.API.Data;
 using Qubriq.API.DTOs;
 using Qubriq.API.Models;
-using Qubriq.API.Services.Sms;
 
 namespace Qubriq.API.Controllers;
 
@@ -19,13 +18,11 @@ namespace Qubriq.API.Controllers;
 public class BookingsController : ControllerBase
 {
     private readonly QubriqDbContext _db;
-    private readonly SmsOutboxDispatcher _smsOutbox;
     private readonly PasswordHasher<User> _passwordHasher = new();
 
-    public BookingsController(QubriqDbContext db, SmsOutboxDispatcher smsOutbox)
+    public BookingsController(QubriqDbContext db)
     {
         _db = db;
-        _smsOutbox = smsOutbox;
     }
 
     private long? GetAuthenticatedUserId()
@@ -409,21 +406,6 @@ public class BookingsController : ControllerBase
                     CreatedAtUtc = DateTime.UtcNow,
                     UpdatedAtUtc = DateTime.UtcNow
                 });
-
-                var smsBody = tempPassword != null
-                    ? $"Qubriq: Shipment {trackingNumber} booked for you. Login: {recEmail} Temp Password: {tempPassword} (change on first login)."
-                    : $"Qubriq: Shipment {trackingNumber} booked for you. Sign in with {recEmail} to track your delivery.";
-
-                _db.SmsOutboxMessages.Add(new SmsOutboxMessage
-                {
-                    RecipientPhone = recPhone,
-                    MessageBody = smsBody,
-                    Purpose = "RecipientCredentials",
-                    RelatedEntityType = "Shipment",
-                    RelatedEntityId = shipment.Id.ToString(),
-                    Status = "Pending",
-                    CreatedAtUtc = DateTime.UtcNow
-                });
             }
 
             await _db.SaveChangesAsync();
@@ -484,12 +466,6 @@ public class BookingsController : ControllerBase
         }
 
         await tx.CommitAsync();
-
-        // Dispatch outbox SMS outside the DB transaction.
-        if (receivers != null && receivers.Count > 0)
-        {
-            await _smsOutbox.DispatchPendingAsync();
-        }
 
         var primary = createdShipments[0];
         return CreatedAtAction(
