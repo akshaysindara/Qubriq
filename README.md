@@ -1,55 +1,76 @@
-﻿# QUBRIQ - Team 3
+# Qubriq — Unified Logistics & Freight Management Platform
 
-Unified Logistics Operating System.
+Qubriq is an end-to-end, AI-powered logistics, fleet, and freight management platform designed to streamline cargo operations, route planning, regulatory compliance, 3D load optimization, predictive intelligence, and multi-portal stakeholder workflows.
 
-## Technology Stack
+---
 
-Frontend:
-- React 19.3.1
-- JavaScript
-- Vite 8.3.8
-- Three.js 0.187.0
+## Core Features
 
-Backend:
-- ASP.NET Core Web API
-- C# / .NET 10
-- Entity Framework Core 10.0.12
-- Oracle MySQL Connector/NET 26.10.0
-- MySql.EntityFrameworkCore 10.0.12
+### 1. Multi-Portal Role-Based Access Control (Hybrid RBAC)
+* **Admin & Command Center:** Centralized oversight of users, account approvals, registration policies, financial invoicing/payments, analytics, reports, and shipment assignments.
+* **Dispatcher Portal:** Operational management for bookings, route planning, fleet assignment, and shipment consolidation.
+* **Driver Portal:** Dedicated view for assigned trips, vehicle telemetry, route legs, and proof-of-delivery (POD) capture.
+* **Customer Portal:** Self-service shipment booking, tracking, invoice viewing, and account management.
+* **Recipient Portal:** Shipment visibility, delivery tracking, and automated recipient notifications.
 
-Database:
-- MySQL
+### 2. Intelligent Logistics & Operations
+* **3D Cargo Load Optimization:** Interactive Three.js visualization (`LoadScene3D`) backed by server-side optimization algorithms to maximize vehicle space utilization, generate package placement coordinates, and manage loading plan approvals.
+* **Predictive Intelligence & Telemetry:** Background monitoring (`PredictionMonitorBackgroundService`) and predictive analytics for lane performance, vehicle telemetry logs, and operational risk forecasting.
+* **Network Simulation & Disruption Management:** Logistics hub modeling, corridor matching, hub connection graphs, and automated disruption notification logging.
+* **Route Planning & Consolidation:** Multi-leg route generation, shipment consolidation workflows, and live shipment tracking.
 
-## Development URLs
+### 3. Compliance, Finance & Communications
+* **Regulatory Compliance:** Automated tracking and management of freight compliance records and transit permits.
+* **Finance & Billing:** Integrated invoice generation, payment tracking, and financial reporting.
+* **WhatsApp Cloud Integration:** Automated webhook handling (`WhatsAppWebhookController`) and messaging service (`WhatsAppCloudService`) for real-time shipment and delivery updates.
 
-Frontend: http://127.0.0.1:5173
-Backend:  http://127.0.0.1:5066
-Health:   http://127.0.0.1:5066/api/health
-OpenAPI:  http://127.0.0.1:5066/openapi/v1.json
+---
 
-## Deployment
+## Tech Stack
 
-See [Deployment Preparation](docs/DEPLOYMENT.md) for production configuration,
-build, migration, and verification steps. Deployment has not been run.
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React.js, Vite, Three.js (3D Visualization), Custom Modular CSS |
+| **Backend** | C#, ASP.NET Core Web API, Entity Framework Core |
+| **Database** | MySQL (with EF Core Migrations & SQL RBAC Seed Scripts) |
+| **Integrations** | WhatsApp Cloud API, Background Worker Services |
+| **Testing** | PowerShell Automated API & Integration Test Suites |
 
-## Start Frontend
+---
 
-cd frontend
-npm run dev
+## Project Structure
 
-## Start Backend
-
-cd backend/Qubriq.API
-dotnet run --urls http://127.0.0.1:5066
-
-## Run Automated Tests
-
-powershell -ExecutionPolicy Bypass -File tests/Run-Qubriq-Tests.ps1
-
-## Development Policy
-
-- Business modules are implemented incrementally.
-- MySQL schema is introduced in Stage 1.
-- LINQ and Entity Framework Core are used for data access.
-- JWT authentication is deferred to a later phase.
-- Run regression tests after every module.
+```text
+Qubriq/
+├── backend/
+│   └── Qubriq.API/
+│       ├── Authorization/       # Custom permission handlers & requirements
+│       ├── Controllers/         # REST API endpoints (Admin, Fleet, Bookings, LoadOpt, etc.)
+│       ├── Data/                # QubriqDbContext & EF Core configurations
+│       ├── DTOs/                # Request/Response data transfer objects
+│       ├── Migrations/          # EF Core database migrations & RBAC seed SQL
+│       ├── Models/              # Domain entities (Shipments, Vehicles, Hubs, Invoices, etc.)
+│       ├── Services/            # Business logic, LoadOptimization, PredictiveIntelligence, WhatsApp
+│       ├── appsettings.json     # Application & database configuration
+│       └── Program.cs           # App startup, DI container, & middleware pipeline
+├── frontend/
+│   ├── public/                  # Static assets & hero graphics
+│   ├── src/
+│   │   ├── components/          # Reusable UI (3D LoadScene, VehicleSelectionCards)
+│   │   ├── context/             # AuthContext for session & permission state
+│   │   ├── layouts/             # DashboardLayout & portal shells
+│   │   ├── pages/               # Portal views (CommandCenter, Fleet, LoadOpt, Tracking, etc.)
+│   │   ├── routes/              # AppRoutes, ProtectedRoute, & role-based home routing
+│   │   ├── services/            # Axios/Fetch API client wrappers
+│   │   ├── styles/              # Feature-scoped stylesheets
+│   │   └── utils/               # Helper utilities (e.g., corridorMatcher)
+│   ├── .env.example             # Frontend environment variable template
+│   ├── package.json             # NPM dependencies & scripts
+│   └── vite.config.js           # Vite bundler configuration
+├── docs/
+│   ├── modules/                 # Stage-by-stage architecture & API documentation
+│   ├── development/             # Version tracking
+│   └── DEPLOYMENT.md            # Deployment guidelines
+└── tests/
+    ├── Run-Qubriq-Tests.ps1
+    └── Run-Qubriq-Enhancements-Tests.ps1
