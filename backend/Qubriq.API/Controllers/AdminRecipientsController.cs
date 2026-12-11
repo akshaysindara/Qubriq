@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -113,7 +113,7 @@ public class AdminRecipientsController : ControllerBase
             return BadRequest(new { message = "FinalRecipient cannot be linked to a Driver." });
 
         await using var tx = await _db.Database.BeginTransactionAsync(
-            IsolationLevel.Serializable);
+            IsolationLevel.RepeatableRead);
 
         if (await _db.Users.AnyAsync(x => x.Email == email))
             return Conflict(new { message = "Email already exists." });

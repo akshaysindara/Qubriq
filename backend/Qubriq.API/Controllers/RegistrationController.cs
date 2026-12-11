@@ -52,7 +52,7 @@ public sealed class RegistrationController : ControllerBase
                 return BadRequest(new { message = "Invalid email address." });
         } catch (FormatException) { return BadRequest(new { message = "Invalid email address." }); }
 
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         if (await _db.Users.AnyAsync(x => x.Email == email, ct))
             return Conflict(new { message = "An account with this email already exists." });
         var role = await _db.Roles.FirstOrDefaultAsync(x => x.Name == type, ct);
@@ -115,7 +115,7 @@ public sealed class RegistrationController : ControllerBase
         if (digitsOnly.Length < 7 || digitsOnly.Length > 15)
             return BadRequest(new { message = "A valid phone number (7-15 digits) is required." });
 
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         if (await _db.Users.AnyAsync(x => x.Email == email, ct))
             return Conflict(new { message = "An account with this email already exists." });
 

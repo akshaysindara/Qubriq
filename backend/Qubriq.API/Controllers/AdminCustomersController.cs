@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
@@ -78,7 +78,7 @@ public class AdminCustomersController : ControllerBase
 
         await using var transaction =
             await _db.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
+                IsolationLevel.RepeatableRead);
 
         var customer = await _db.Customers
             .FirstOrDefaultAsync(x => x.Id == customerId);

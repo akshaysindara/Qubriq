@@ -443,7 +443,7 @@ public class RecipientShipmentsController : ControllerBase
             return BadRequest(new { message = "Only delivered shipments can be confirmed." });
 
         await using var transaction =
-            await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var alreadyConfirmed = await _db.AuditLogs.AnyAsync(x =>
             x.UserId == user.Id &&

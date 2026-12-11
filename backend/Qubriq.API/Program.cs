@@ -16,6 +16,7 @@ builder.Services.AddHttpClient<WhatsAppCloudService>();
 
 
 builder.Services.AddControllers();
+builder.Services.AddAWSLambdaHosting(LambdaEventSource.HttpApi);
 builder.Services.AddOpenApi();
 
 // ==========================================

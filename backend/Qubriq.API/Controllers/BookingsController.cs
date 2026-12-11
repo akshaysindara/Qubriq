@@ -282,7 +282,7 @@ public class BookingsController : ControllerBase
             }
         }
 
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var createdShipments = new List<Shipment>();
         var recipientRole = await _db.Roles.FirstOrDefaultAsync(r => r.Name == "ShipmentRecipient");

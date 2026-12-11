@@ -61,7 +61,7 @@ public class AdminShipmentAssignmentsController : ControllerBase
             return Forbid();
 
         await using var transaction =
-            await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var shipment = await _db.Shipments
             .FirstOrDefaultAsync(x => x.Id == request.ShipmentId);
@@ -163,7 +163,7 @@ public class AdminShipmentAssignmentsController : ControllerBase
             return Forbid();
 
         await using var transaction =
-            await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var user = await _db.Users
             .FirstOrDefaultAsync(x =>

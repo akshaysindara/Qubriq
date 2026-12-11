@@ -234,7 +234,7 @@ public class RoutesController : ControllerBase
 
         try
         {
-            await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
             var assignment = await _db.ShipmentAssignments
                 .Include(a => a.Shipment)
@@ -347,6 +347,14 @@ public class RoutesController : ControllerBase
                 ?? await _db.OptimizationRuns
                     .OrderByDescending(r => r.CreatedAtUtc)
                     .FirstOrDefaultAsync();
+
+            if (latestRun != null && (!latestRun.IsFeasible || latestRun.UnplacedPackages > 0))
+            {
+                return Conflict(new
+                {
+                    message = $"Transportation blocked: 3D load optimization has {latestRun.UnplacedPackages} unplaced package(s) ({latestRun.PlacedPackages}/{latestRun.TotalPackages} placed). Full booking must fit before dispatch."
+                });
+            }
 
             if (latestRun == null)
             {

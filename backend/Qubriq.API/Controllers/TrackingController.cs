@@ -153,7 +153,7 @@ public class TrackingController : ControllerBase
         string routeCode,
         [FromBody] TelemetryStepRequest request)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var plan = await _db.RoutePlans
             .Include(rp => rp.ShipmentAssignment)

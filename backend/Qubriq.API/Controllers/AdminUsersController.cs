@@ -131,7 +131,7 @@ public class AdminUsersController : ControllerBase
 
         await using var transaction =
             await _db.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
+                IsolationLevel.RepeatableRead);
 
         try
         {

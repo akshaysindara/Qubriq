@@ -86,6 +86,7 @@ export default function VehicleSelectionCards({
     selectedShipment,
     saving
 }) {
+    const [inspectedIncompatible, setInspectedIncompatible] = useState(null);
     const selectedCategory = categories.find((c) => String(c.id) === String(selectedCategoryId));
     const selectedVehicle = vehiclesInCategory.find((v) => String(v.id) === String(selectedVehicleId));
     const compatibleDrivers = driverMatch?.compatibleDrivers || [];
@@ -155,14 +156,23 @@ export default function VehicleSelectionCards({
                                 const isSelected = String(veh.id) === String(selectedVehicleId);
                                 const isBlocked =
                                     veh.suitability === "Unavailable" ||
-                                    veh.suitability === "Exceeds Capacity";
+                                    veh.suitability === "Unsuitable" ||
+                                    veh.suitability === "Exceeds Capacity" ||
+                                    veh.isCompatible === false;
                                 return (
                                     <button
                                         key={veh.id}
                                         type="button"
-                                        disabled={isBlocked || saving}
+                                        disabled={saving}
                                         className={`fp-veh-select-card ${isSelected ? "is-selected" : ""} ${isBlocked ? "is-blocked" : ""}`}
-                                        onClick={() => onSelectVehicle(veh)}
+                                        onClick={() => {
+                                            if (isBlocked) {
+                                                setInspectedIncompatible(veh);
+                                            } else {
+                                                setInspectedIncompatible(null);
+                                                onSelectVehicle(veh);
+                                            }
+                                        }}
                                     >
                                         <div className="fp-cat-top">
                                             <strong>{veh.registrationNumber}</strong>
@@ -171,10 +181,49 @@ export default function VehicleSelectionCards({
                                         <div className="fp-cat-meta">
                                             <span>{Number(veh.capacityKg || 0).toLocaleString()} kg · {veh.availableVolumeM3 ?? "—"} m³</span>
                                             <span>{veh.dimensions}</span>
+                                            {veh.totalPackages > 0 && (
+                                                <span>Fit: {veh.placedPackages}/{veh.totalPackages} pkgs</span>
+                                            )}
                                         </div>
+                                        {isBlocked && (
+                                            <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#b91c1c", fontWeight: 600 }}>
+                                                Click to view incompatibility reasons
+                                            </div>
+                                        )}
                                     </button>
                                 );
                             })}
+                        </div>
+                    )}
+
+                    {inspectedIncompatible && (
+                        <div style={{ marginTop: "14px", padding: "14px 16px", borderRadius: "10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#7f1d1d", display: "grid", gap: "10px" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <strong style={{ fontSize: "14px" }}>
+                                    Vehicle Incompatible – Insufficient Capacity ({inspectedIncompatible.registrationNumber})
+                                </strong>
+                                <button type="button" className="button-secondary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={() => setInspectedIncompatible(null)}>
+                                    Close
+                                </button>
+                            </div>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "8px", fontSize: "12.5px", background: "#ffffff", padding: "10px", borderRadius: "8px", border: "1px solid #fee2e2" }}>
+                                <div><span style={{ color: "#64748b" }}>Total Packages:</span> <strong>{inspectedIncompatible.totalPackages ?? "—"}</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Packages Fit:</span> <strong>{inspectedIncompatible.placedPackages ?? 0} / {inspectedIncompatible.totalPackages ?? 0}</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Required Weight:</span> <strong>{inspectedIncompatible.requiredWeightKg ?? 0} kg</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Vehicle Capacity:</span> <strong>{inspectedIncompatible.capacityKg ?? 0} kg</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Required Volume:</span> <strong>{inspectedIncompatible.requiredVolumeM3 ?? 0} m³</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Vehicle Volume:</span> <strong>{inspectedIncompatible.availableVolumeM3 ?? "—"} m³</strong></div>
+                            </div>
+                            {(inspectedIncompatible.incompatibilityReasons || []).length > 0 && (
+                                <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "12.5px", display: "grid", gap: "4px" }}>
+                                    {inspectedIncompatible.incompatibilityReasons.map((r, idx) => (
+                                        <li key={idx}><strong>{r.title}:</strong> {r.detail}</li>
+                                    ))}
+                                </ul>
+                            )}
+                            <div style={{ fontSize: "12.5px", fontWeight: 700 }}>
+                                Final Decision: This vehicle cannot accommodate the complete booking. Assignment is not permitted.
+                            </div>
                         </div>
                     )}
                 </div>
@@ -213,6 +262,37 @@ export default function VehicleSelectionCards({
                                     </option>
                                 ))}
                             </select>
+                        </div>
+                    )}
+
+                    {inspectedIncompatible && (
+                        <div style={{ marginTop: "14px", padding: "14px 16px", borderRadius: "10px", background: "#fef2f2", border: "1px solid #fecaca", color: "#7f1d1d", display: "grid", gap: "10px" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <strong style={{ fontSize: "14px" }}>
+                                    Vehicle Incompatible – Insufficient Capacity ({inspectedIncompatible.registrationNumber})
+                                </strong>
+                                <button type="button" className="button-secondary" style={{ padding: "4px 10px", fontSize: "12px" }} onClick={() => setInspectedIncompatible(null)}>
+                                    Close
+                                </button>
+                            </div>
+                            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: "8px", fontSize: "12.5px", background: "#ffffff", padding: "10px", borderRadius: "8px", border: "1px solid #fee2e2" }}>
+                                <div><span style={{ color: "#64748b" }}>Total Packages:</span> <strong>{inspectedIncompatible.totalPackages ?? "—"}</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Packages Fit:</span> <strong>{inspectedIncompatible.placedPackages ?? 0} / {inspectedIncompatible.totalPackages ?? 0}</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Required Weight:</span> <strong>{inspectedIncompatible.requiredWeightKg ?? 0} kg</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Vehicle Capacity:</span> <strong>{inspectedIncompatible.capacityKg ?? 0} kg</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Required Volume:</span> <strong>{inspectedIncompatible.requiredVolumeM3 ?? 0} m³</strong></div>
+                                <div><span style={{ color: "#64748b" }}>Vehicle Volume:</span> <strong>{inspectedIncompatible.availableVolumeM3 ?? "—"} m³</strong></div>
+                            </div>
+                            {(inspectedIncompatible.incompatibilityReasons || []).length > 0 && (
+                                <ul style={{ margin: 0, paddingLeft: "18px", fontSize: "12.5px", display: "grid", gap: "4px" }}>
+                                    {inspectedIncompatible.incompatibilityReasons.map((r, idx) => (
+                                        <li key={idx}><strong>{r.title}:</strong> {r.detail}</li>
+                                    ))}
+                                </ul>
+                            )}
+                            <div style={{ fontSize: "12.5px", fontWeight: 700 }}>
+                                Final Decision: This vehicle cannot accommodate the complete booking. Assignment is not permitted.
+                            </div>
                         </div>
                     )}
                 </div>

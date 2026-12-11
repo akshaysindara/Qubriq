@@ -3,7 +3,9 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Qubriq.API.Data;
+using Qubriq.API.DTOs.LoadOptimization;
 using Qubriq.API.Models;
+using Qubriq.API.Services.LoadOptimization;
 
 namespace Qubriq.API.Controllers;
 
@@ -13,10 +15,165 @@ namespace Qubriq.API.Controllers;
 public class FleetController : ControllerBase
 {
     private readonly QubriqDbContext _db;
+    private readonly ILoadOptimizationService _optimizationService;
 
-    public FleetController(QubriqDbContext db)
+    public FleetController(QubriqDbContext db, ILoadOptimizationService optimizationService)
     {
         _db = db;
+        _optimizationService = optimizationService;
+    }
+
+    private sealed record CompatibilityReport(
+        bool IsCompatible,
+        int TotalPackages,
+        int PlacedPackages,
+        int UnplacedPackages,
+        decimal RequiredWeightKg,
+        decimal VehicleCapacityKg,
+        decimal RequiredVolumeM3,
+        decimal? VehicleVolumeM3,
+        List<object> Reasons,
+        string SummaryMessage);
+
+    private CompatibilityReport EvaluateFullBookingCompatibility(
+        Shipment? shipment,
+        Vehicle vehicle,
+        IReadOnlyList<ShipmentPackage> packages)
+    {
+        if (shipment == null)
+        {
+            var vehVolOnly = vehicle.CargoLengthCm.HasValue && vehicle.CargoWidthCm.HasValue && vehicle.CargoHeightCm.HasValue
+                ? Math.Round((vehicle.CargoLengthCm.Value * vehicle.CargoWidthCm.Value * vehicle.CargoHeightCm.Value) / 1_000_000m, 2)
+                : (decimal?)null;
+            return new CompatibilityReport(true, 0, 0, 0, 0m, vehicle.CapacityKg, 0m, vehVolOnly, new List<object>(), string.Empty);
+        }
+
+        var totalPackages = packages.Count > 0
+            ? packages.Sum(p => Math.Max(1, p.Quantity))
+            : Math.Max(1, shipment.PackageCount ?? 1);
+
+        var reqWeight = shipment.TotalWeightKg
+            ?? (packages.Count > 0 ? packages.Sum(p => p.WeightKg * Math.Max(1, p.Quantity)) : 0m);
+
+        var reqVolM3 = packages.Count > 0
+            ? Math.Round(packages.Sum(p => (p.LengthCm * p.WidthCm * p.HeightCm / 1_000_000m) * Math.Max(1, p.Quantity)), 3)
+            : (shipment.LengthCm.HasValue && shipment.WidthCm.HasValue && shipment.HeightCm.HasValue
+                ? Math.Round((shipment.LengthCm.Value * shipment.WidthCm.Value * shipment.HeightCm.Value / 1_000_000m) * totalPackages, 3)
+                : 0m);
+
+        var vehVolM3 = vehicle.CargoLengthCm.HasValue && vehicle.CargoWidthCm.HasValue && vehicle.CargoHeightCm.HasValue
+            ? Math.Round((vehicle.CargoLengthCm.Value * vehicle.CargoWidthCm.Value * vehicle.CargoHeightCm.Value) / 1_000_000m, 3)
+            : (decimal?)null;
+
+        var reasons = new List<object>();
+
+        if (reqWeight > vehicle.CapacityKg)
+        {
+            var excess = Math.Round(reqWeight - vehicle.CapacityKg, 2);
+            reasons.Add(new
+            {
+                code = "WEIGHT_EXCEEDED",
+                title = "Weight Capacity Exceeded",
+                vehicleValue = $"{vehicle.CapacityKg:0.##} kg",
+                requiredValue = $"{reqWeight:0.##} kg",
+                excessValue = $"{excess:0.##} kg",
+                detail = $"Vehicle capacity is {vehicle.CapacityKg:0.##} kg, booking requires {reqWeight:0.##} kg (excess: {excess:0.##} kg)."
+            });
+        }
+
+        if (vehVolM3.HasValue && reqVolM3 > vehVolM3.Value)
+        {
+            var excessVol = Math.Round(reqVolM3 - vehVolM3.Value, 3);
+            reasons.Add(new
+            {
+                code = "VOLUME_EXCEEDED",
+                title = "Loading Volume Exceeded",
+                vehicleValue = $"{vehVolM3.Value:0.###} m³",
+                requiredValue = $"{reqVolM3:0.###} m³",
+                excessValue = $"{excessVol:0.###} m³",
+                detail = $"Vehicle available volume is {vehVolM3.Value:0.###} m³, booking requires {reqVolM3:0.###} m³ (excess: {excessVol:0.###} m³)."
+            });
+        }
+
+        int placedCount = totalPackages;
+        int unplacedCount = 0;
+
+        if (vehicle.CargoLengthCm.HasValue && vehicle.CargoWidthCm.HasValue && vehicle.CargoHeightCm.HasValue)
+        {
+            var optPackages = packages.Count > 0
+                ? packages.Select(p => new PackageInputDto
+                {
+                    PackageId = p.Id.ToString(),
+                    Description = p.Description ?? shipment.CargoName ?? "Cargo",
+                    Quantity = Math.Max(1, p.Quantity),
+                    LengthCm = p.LengthCm,
+                    WidthCm = p.WidthCm,
+                    HeightCm = p.HeightCm,
+                    WeightKg = p.WeightKg,
+                    IsFragile = p.IsFragile
+                }).ToList()
+                : (shipment.LengthCm.HasValue && shipment.WidthCm.HasValue && shipment.HeightCm.HasValue
+                    ? new List<PackageInputDto>
+                    {
+                        new()
+                        {
+                            PackageId = shipment.Id.ToString(),
+                            Description = shipment.CargoName ?? "Cargo",
+                            Quantity = totalPackages,
+                            LengthCm = shipment.LengthCm.Value,
+                            WidthCm = shipment.WidthCm.Value,
+                            HeightCm = shipment.HeightCm.Value,
+                            WeightKg = totalPackages > 0 ? Math.Max(0.1m, reqWeight / totalPackages) : reqWeight,
+                            IsFragile = shipment.IsFragile ?? false
+                        }
+                    }
+                    : new List<PackageInputDto>());
+
+            if (optPackages.Count > 0)
+            {
+                var opt = _optimizationService.Optimize(new LoadOptimizationRequest
+                {
+                    VehicleLengthCm = vehicle.CargoLengthCm.Value,
+                    VehicleWidthCm = vehicle.CargoWidthCm.Value,
+                    VehicleHeightCm = vehicle.CargoHeightCm.Value,
+                    MaxPayloadKg = vehicle.CapacityKg,
+                    Packages = optPackages
+                });
+
+                placedCount = opt.PlacedPackages;
+                unplacedCount = opt.UnplacedPackages;
+
+                if (!opt.IsFeasible || opt.UnplacedPackages > 0)
+                {
+                    var sampleReasons = opt.UnplacedItems
+                        .Select(u => u.Reason)
+                        .Where(r => !string.IsNullOrWhiteSpace(r))
+                        .Distinct()
+                        .Take(3)
+                        .ToList();
+
+                    reasons.Add(new
+                    {
+                        code = "PLACEMENT_INFEASIBLE",
+                        title = "3D Physical Placement / Dimension Incompatibility",
+                        vehicleValue = $"{placedCount} of {totalPackages} packages fit",
+                        requiredValue = $"{totalPackages} packages",
+                        excessValue = $"{unplacedCount} unplaced",
+                        detail = $"Only {placedCount} of {totalPackages} packages physically fit ({unplacedCount} unplaced). {string.Join(" ", sampleReasons)}"
+                    });
+                }
+            }
+        }
+
+        var isCompat = reasons.Count == 0;
+        var summary = isCompat
+            ? string.Empty
+            : $"Vehicle {vehicle.RegistrationNumber} cannot accommodate the complete booking ({shipment.TrackingNumber}). Assignment is not permitted.";
+
+        return new CompatibilityReport(
+            isCompat, totalPackages, placedCount, unplacedCount,
+            reqWeight, vehicle.CapacityKg, reqVolM3, vehVolM3,
+            reasons, summary);
     }
 
     private async Task ReconcileFleetAvailabilityAsync()
@@ -285,7 +442,7 @@ public class FleetController : ControllerBase
         long id,
         [FromBody] AssignPrimaryDriverRequest request)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var vehicle = await _db.Vehicles
             .Include(v => v.VehicleCategory)
@@ -540,7 +697,7 @@ public class FleetController : ControllerBase
         await ReconcileFleetAvailabilityAsync();
 
         await using var transaction =
-            await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+            await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var shipment = await _db.Shipments.FindAsync(request.ShipmentId);
         if (shipment == null)
@@ -654,7 +811,7 @@ public class FleetController : ControllerBase
         if (childShipmentId <= 0)
             return BadRequest(new { message = "A valid confirmed shipment must be selected to consolidate." });
 
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var primaryAssignment = await _db.ShipmentAssignments
             .Include(a => a.Shipment)
@@ -763,11 +920,18 @@ public class FleetController : ControllerBase
         await EnsureCategoriesSeededAsync();
 
         Shipment? shipment = null;
+        List<ShipmentPackage> shipmentPackages = new();
         if (shipmentId.HasValue)
         {
             shipment = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId.Value);
+            if (shipment != null)
+            {
+                shipmentPackages = await _db.ShipmentPackages
+                    .AsNoTracking()
+                    .Where(p => p.ShipmentId == shipment.Id)
+                    .ToListAsync();
+            }
         }
-
         var cargoWeight = shipment?.TotalWeightKg ?? 0m;
         var cargoVolumeM3 = shipment != null && shipment.LengthCm.HasValue && shipment.WidthCm.HasValue && shipment.HeightCm.HasValue
             ? (shipment.LengthCm.Value * shipment.WidthCm.Value * shipment.HeightCm.Value) / 1_000_000m * (shipment.PackageCount ?? 1)
@@ -847,11 +1011,18 @@ public class FleetController : ControllerBase
         await EnsureCategoriesSeededAsync();
 
         Shipment? shipment = null;
+        List<ShipmentPackage> shipmentPackages = new();
         if (shipmentId.HasValue)
         {
             shipment = await _db.Shipments.AsNoTracking().FirstOrDefaultAsync(s => s.Id == shipmentId.Value);
+            if (shipment != null)
+            {
+                shipmentPackages = await _db.ShipmentPackages
+                    .AsNoTracking()
+                    .Where(p => p.ShipmentId == shipment.Id)
+                    .ToListAsync();
+            }
         }
-
         var cargoWeight = shipment?.TotalWeightKg ?? 0m;
         var cargoVolumeM3 = shipment != null && shipment.LengthCm.HasValue && shipment.WidthCm.HasValue && shipment.HeightCm.HasValue
             ? (shipment.LengthCm.Value * shipment.WidthCm.Value * shipment.HeightCm.Value) / 1_000_000m * (shipment.PackageCount ?? 1)
@@ -876,22 +1047,18 @@ public class FleetController : ControllerBase
                 c.Name.Equals(v.VehicleType, StringComparison.OrdinalIgnoreCase) ||
                 c.Name.Contains(v.VehicleType, StringComparison.OrdinalIgnoreCase));
 
-            var volumeM3 = v.CargoLengthCm.HasValue && v.CargoWidthCm.HasValue && v.CargoHeightCm.HasValue
-                ? Math.Round((v.CargoLengthCm.Value * v.CargoWidthCm.Value * v.CargoHeightCm.Value) / 1_000_000m, 2)
-                : (decimal?)null;
+            var compat = EvaluateFullBookingCompatibility(shipment, v, shipmentPackages);
+            var volumeM3 = compat.VehicleVolumeM3;
 
             var reqLicense = resolvedCat?.RequiredLicenseType ?? RequiredLicenseForVehicle(v);
             var reqTier = LicenseTier(reqLicense);
             var compatibleDriverCount = freeDrivers.Count(d => LicenseTier(d.LicenseType) >= reqTier);
 
-            var fitsWeight = cargoWeight <= 0 || v.CapacityKg >= cargoWeight;
-            var fitsVolume = cargoVolumeM3 <= 0 || !volumeM3.HasValue || volumeM3.Value >= cargoVolumeM3;
-
             string suitability;
             if (v.Status != "Available") suitability = "Unavailable";
-            else if (!fitsWeight || !fitsVolume) suitability = "Exceeds Capacity";
+            else if (!compat.IsCompatible) suitability = "Unsuitable";
             else if (compatibleDriverCount == 0) suitability = "No Compatible Driver";
-            else if (cargoWeight > 0 && v.CapacityKg <= cargoWeight * 2.5m) suitability = "Optimal Fit";
+            else if (compat.RequiredWeightKg > 0 && v.CapacityKg <= compat.RequiredWeightKg * 2.5m) suitability = "Optimal Fit";
             else suitability = "Suitable";
 
             return new
@@ -909,7 +1076,15 @@ public class FleetController : ControllerBase
                     : "Not specified",
                 v.Status,
                 compatibleDriversAvailable = compatibleDriverCount,
-                suitability
+                suitability,
+                isCompatible = compat.IsCompatible && v.Status == "Available",
+                totalPackages = compat.TotalPackages,
+                placedPackages = compat.PlacedPackages,
+                unplacedPackages = compat.UnplacedPackages,
+                requiredWeightKg = compat.RequiredWeightKg,
+                requiredVolumeM3 = compat.RequiredVolumeM3,
+                incompatibilityReasons = compat.Reasons,
+                incompatibilitySummary = compat.SummaryMessage
             };
         });
 
@@ -974,7 +1149,7 @@ public class FleetController : ControllerBase
     [HttpPost("auto-assign")]
     public async Task<IActionResult> AutoAssign([FromBody] AutoAssignRequest request)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var shipment = await _db.Shipments.FirstOrDefaultAsync(s => s.Id == request.ShipmentId);
         if (shipment == null) return NotFound(new { message = "Shipment not found." });
@@ -989,16 +1164,26 @@ public class FleetController : ControllerBase
         if (vehicle.Status != "Available")
             return Conflict(new { message = $"Vehicle {vehicle.RegistrationNumber} is not available ({vehicle.Status})." });
 
-        if (shipment.TotalWeightKg.HasValue && shipment.TotalWeightKg.Value > vehicle.CapacityKg)
-            return BadRequest(new { message = $"Cargo weight ({shipment.TotalWeightKg} kg) exceeds vehicle capacity ({vehicle.CapacityKg} kg)." });
+        var shipmentPackages = await _db.ShipmentPackages
+            .AsNoTracking()
+            .Where(p => p.ShipmentId == shipment.Id)
+            .ToListAsync();
 
-        if (shipment.LengthCm.HasValue && shipment.WidthCm.HasValue && shipment.HeightCm.HasValue &&
-            vehicle.CargoLengthCm.HasValue && vehicle.CargoWidthCm.HasValue && vehicle.CargoHeightCm.HasValue)
+        var compat = EvaluateFullBookingCompatibility(shipment, vehicle, shipmentPackages);
+        if (!compat.IsCompatible)
         {
-            var cargoVol = shipment.LengthCm.Value * shipment.WidthCm.Value * shipment.HeightCm.Value * (shipment.PackageCount ?? 1);
-            var vehVol = vehicle.CargoLengthCm.Value * vehicle.CargoWidthCm.Value * vehicle.CargoHeightCm.Value;
-            if (cargoVol > vehVol)
-                return BadRequest(new { message = "Cargo volume exceeds vehicle compartment volume." });
+            return BadRequest(new
+            {
+                message = compat.SummaryMessage,
+                totalPackages = compat.TotalPackages,
+                placedPackages = compat.PlacedPackages,
+                unplacedPackages = compat.UnplacedPackages,
+                requiredWeightKg = compat.RequiredWeightKg,
+                vehicleCapacityKg = compat.VehicleCapacityKg,
+                requiredVolumeM3 = compat.RequiredVolumeM3,
+                vehicleVolumeM3 = compat.VehicleVolumeM3,
+                reasons = compat.Reasons
+            });
         }
 
         var reqLicense = RequiredLicenseForVehicle(vehicle);
@@ -1066,7 +1251,7 @@ public class FleetController : ControllerBase
     [HttpPost("assignments/{id:long}/release")]
     public async Task<IActionResult> ReleaseAssignment(long id)
     {
-        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+        await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead);
 
         var assignment = await _db.ShipmentAssignments
             .Include(a => a.Vehicle)

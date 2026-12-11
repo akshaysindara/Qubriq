@@ -1,4 +1,4 @@
-﻿using System.Data;
+using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.AspNetCore.Authorization;
@@ -80,7 +80,7 @@ public class AdminBootstrapController : ControllerBase
 
         await using var transaction =
             await _db.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
+                IsolationLevel.RepeatableRead);
 
         try
         {
